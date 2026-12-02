@@ -5,8 +5,8 @@ compatibility_date = "2026-06-05"
 # D1
 [[d1_databases]]
 binding = "DB"
-database_name = "monitor_db"
-database_id = ""
+database_name = "cf-server-monitor-pro"
+database_id = "0f7da5da-e388-4a7d-ae17-008fff658cc9"
 
 [vars]
 API_SECRET = "你的密码"
