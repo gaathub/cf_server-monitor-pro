@@ -6,6 +6,7 @@ const IDLE_MS = 30 * 60_000;
 const RING_BYTES = 256 * 1024;
 const HEARTBEAT_MS = 60_000;
 const OPEN_TIMEOUT_MS = 12_000;
+const OPEN_RECONNECT_GRACE_MS = 3_000;
 
 function json(data, status = 200) {
   return new Response(JSON.stringify(data), {
@@ -48,12 +49,6 @@ export class AgentHub extends DurableObject {
     const nodeId = request.headers.get('X-Node-Id') || '';
     if (!nodeId) return json({ error: 'missing node' }, 400);
 
-    // 每节点只保留最新的一条控制连接，旧连接在重连后关闭。
-    for (const ws of this.ctx.getWebSockets('agent')) {
-      this.finishPending(ws, 'agent_disconnected');
-      try { ws.close(1000, 'replaced'); } catch {}
-    }
-
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
     server.serializeAttachment({ nodeId, version: '', connectedAt: Date.now(), lastSeen: Date.now() });
@@ -63,10 +58,14 @@ export class AgentHub extends DurableObject {
   }
 
   agentSocket() {
-    return this.ctx.getWebSockets('agent').find((ws) => {
+    return this.ctx.getWebSockets('agent').filter((ws) => {
       const a = ws.deserializeAttachment() || {};
       return ws.readyState === 1 && Date.now() - a.lastSeen < HEARTBEAT_MS;
-    }) || null;
+    }).sort((a, b) => {
+      const aa = a.deserializeAttachment() || {};
+      const ba = b.deserializeAttachment() || {};
+      return Number(ba.connectedAt || 0) - Number(aa.connectedAt || 0);
+    })[0] || null;
   }
 
   async open(request) {
@@ -94,36 +93,73 @@ export class AgentHub extends DurableObject {
     return new Promise((resolve) => {
       let settled = false;
       let timer = null;
+      const entry = { ws, sessionId, size, requestId: '', finish: null, retryTimer: null };
       const finish = (result) => {
         if (settled) return;
         settled = true;
         if (timer) clearTimeout(timer);
+        if (entry.retryTimer) clearTimeout(entry.retryTimer);
+        entry.retryTimer = null;
         this.pending.delete(sessionId);
         resolve(result);
       };
-      // 未确认不能算成功；断开控制连接时也立即结束等待。
+      entry.finish = finish;
       timer = setTimeout(() => finish({ ok: false, reason: 'agent_timeout' }), OPEN_TIMEOUT_MS);
-      const requestId = crypto.randomUUID();
-      this.pending.set(sessionId, { ws, requestId, finish });
-      try {
-        ws.send(JSON.stringify({
-          type: 'term.open',
-          session_id: sessionId,
-          cols: size.cols,
-          rows: size.rows,
-          resume: size.resume,
-          expected_instance: size.expected_instance,
-          request_id: requestId,
-        }));
-      } catch (e) {
-        finish({ ok: false, reason: 'agent_send_failed' });
-      }
+      this.pending.set(sessionId, entry);
+      this.sendOpen(entry, ws);
     });
   }
 
-  finishPending(ws, reason) {
+  sendOpen(entry, ws) {
+    if (!entry || entry.finish === undefined || !this.pending.has(entry.sessionId)) return;
+    entry.ws = ws;
+    entry.requestId = crypto.randomUUID();
+    try {
+      ws.send(JSON.stringify({
+        type: 'term.open',
+        session_id: entry.sessionId,
+        cols: entry.size.cols,
+        rows: entry.size.rows,
+        resume: entry.size.resume,
+        expected_instance: entry.size.expected_instance,
+        request_id: entry.requestId,
+      }));
+    } catch {
+      entry.finish({ ok: false, reason: 'agent_send_failed' });
+    }
+  }
+
+  recoverPending(ws) {
     for (const entry of this.pending.values()) {
-      if (entry.ws === ws) entry.finish({ ok: false, reason });
+      if (entry.ws !== ws) continue;
+      const replacement = this.agentSocket();
+      if (replacement && replacement !== ws) {
+        if (entry.retryTimer) clearTimeout(entry.retryTimer);
+        entry.retryTimer = null;
+        this.sendOpen(entry, replacement);
+        continue;
+      }
+      if (entry.retryTimer) continue;
+      entry.retryTimer = setTimeout(() => {
+        entry.retryTimer = null;
+        if (!this.pending.has(entry.sessionId)) return;
+        const current = this.agentSocket();
+        if (current && current !== ws) this.sendOpen(entry, current);
+        else entry.finish({ ok: false, reason: 'agent_disconnected' });
+      }, OPEN_RECONNECT_GRACE_MS);
+    }
+  }
+
+  async migratePending(ws) {
+    for (const entry of this.pending.values()) {
+      if (entry.ws === ws) continue;
+      if (entry.retryTimer) clearTimeout(entry.retryTimer);
+      entry.retryTimer = null;
+      this.sendOpen(entry, ws);
+    }
+    for (const old of this.ctx.getWebSockets('agent')) {
+      if (old === ws) continue;
+      try { old.close(1000, 'replaced'); } catch {}
     }
   }
 
@@ -164,12 +200,13 @@ export class AgentHub extends DurableObject {
             .bind(a.version, a.nodeId).run();
         } catch {}
       }
+      if (this.agentSocket() === ws) await this.migratePending(ws);
       return;
     }
     if (data.type === 'term.opened') {
       const sid = String(data.session_id || '');
       const entry = sid ? this.pending.get(sid) : null;
-      if (entry && entry.ws === ws && (!data.request_id || data.request_id === entry.requestId)) {
+      if (entry && entry.ws === ws && data.request_id === entry.requestId) {
         entry.finish({ ok: !!data.ok, reason: String(data.reason || 'agent_error') });
       }
       return;
@@ -177,11 +214,11 @@ export class AgentHub extends DurableObject {
   }
 
   async webSocketClose(ws) {
-    this.finishPending(ws, 'agent_disconnected');
+    this.recoverPending(ws);
   }
 
   async webSocketError(ws) {
-    this.finishPending(ws, 'agent_disconnected');
+    this.recoverPending(ws);
     try { ws.close(1011, 'control_error'); } catch {}
   }
 }
@@ -224,10 +261,14 @@ export class TerminalRoom extends DurableObject {
     return this.ctx.getWebSockets('browser').find((ws) => ws.readyState === 1) || null;
   }
   agentSocket() {
-    return this.ctx.getWebSockets('agent').find((ws) => {
+    return this.ctx.getWebSockets('agent').filter((ws) => {
       const a = ws.deserializeAttachment() || {};
       return ws.readyState === 1 && Date.now() - a.lastSeen < HEARTBEAT_MS;
-    }) || null;
+    }).sort((a, b) => {
+      const aa = a.deserializeAttachment() || {};
+      const ba = b.deserializeAttachment() || {};
+      return Number(ba.connectedAt || 0) - Number(aa.connectedAt || 0);
+    })[0] || null;
   }
 
   async fetch(request) {

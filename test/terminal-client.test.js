@@ -34,7 +34,7 @@ function harness(fetchImpl = async () => ({ ok: true, status: 200, json: async (
   });
   const exports = 'globalThis.api = { handleControl, handleFrame, attachSocket, assignSession, sendBinary, doSend, reattach, startSession, sendMultiline,'
     + 'setup: function(t) { term = t; }, stop: function() { intentionalClose = true; },'
-    + 'state: function() { return { sessionId, lastAck, terminalReady, connecting, intentionalClose, reconnectTimer }; } };';
+    + 'state: function() { return { sessionId, lastAck, terminalReady, connecting, intentionalClose, reconnectTimer, reconnectCountdownTimer, reconnectReason }; } };';
   vm.runInContext(TERMINAL_CLIENT_JS.replace("  if (document.readyState === 'loading')", exports + "\n  if (document.readyState === 'loading')"), context);
   const api = context.api;
   api.setup(term);
@@ -44,8 +44,13 @@ function harness(fetchImpl = async () => ({ ok: true, status: 200, json: async (
     if (!entry[1].interval) timers.delete(entry[0]);
     entry[1].fn();
   };
+  const fireInterval = (ms) => {
+    const entry = [...timers].find(([, timer]) => timer.ms === ms && timer.interval);
+    assert.ok(entry, '间隔计时器应存在：' + ms);
+    entry[1].fn();
+  };
   const open = () => { const ws = sockets.at(-1); ws.readyState = 1; ws.onopen(); return ws; };
-  return { api, term, element, timers, sockets, fire, open, advance(ms) { now += ms; } };
+  return { api, term, element, timers, sockets, fire, fireInterval, open, advance(ms) { now += ms; } };
 }
 
 const settle = () => new Promise(setImmediate);
@@ -73,6 +78,39 @@ test('Agent=false 的心跳触发恢复，浏览器 WS 在线不等于 PTY 就�
   h.api.handleControl({ type: 'pong', agent: false });
   assert.equal(h.api.state().terminalReady, false);
   assert.ok(h.api.state().reconnectTimer);
+});
+
+test('重连提示每秒递减，到期只触发一次恢复', () => {
+  const calls = [];
+  const h = harness(async (url) => {
+    calls.push(url);
+    return { ok: false, status: 503, json: async () => ({ message: '终端组件仍未就绪', error: 'agent_timeout' }) };
+  });
+  h.api.assignSession('sid');
+  h.api.handleControl({ type: 'abort', message: 'Agent 暂时断开' });
+  const initial = h.element('banner-text').textContent;
+  assert.match(initial, /Agent 暂时断开，\d+ 秒后重试/);
+  h.advance(1000);
+  h.fireInterval(1000);
+  assert.match(h.element('banner-text').textContent, /Agent 暂时断开，\d+ 秒后重试/);
+  assert.notEqual(h.element('banner-text').textContent, initial);
+  const timeout = [...h.timers].find(([, timer]) => !timer.interval && timer.ms < 2000);
+  assert.ok(timeout);
+  h.advance(timeout[1].ms);
+  timeout[1].fn();
+  timeout[1].fn();
+  return settle().then(() => assert.equal(calls.length, 1));
+});
+
+test('创建失败的具体原因保留在倒计时提示中', async () => {
+  const h = harness(async () => ({
+    ok: false,
+    status: 409,
+    json: async () => ({ error: 'agent_timeout', message: '终端组件响应超时' }),
+  }));
+  h.api.startSession();
+  await settle();
+  assert.match(h.element('banner-text').textContent, /终端组件响应超时，\d+ 秒后重试/);
 });
 
 test('新会话重置 ack，同一会话重连保留 ack，防止过滤新会话的全部回显', () => {

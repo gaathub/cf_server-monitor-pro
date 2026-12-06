@@ -17,6 +17,9 @@ export const TERMINAL_CLIENT_JS = String.raw`
   var ackBytes = 0;
   var intentionalClose = false;
   var reconnectTimer = null;
+  var reconnectCountdownTimer = null;
+  var reconnectDueAt = 0;
+  var reconnectReason = '';
   var reconnectAttempts = 0;
   var pingTimer = null;
   var pingSentAt = 0;
@@ -96,7 +99,7 @@ export const TERMINAL_CLIENT_JS = String.raw`
     } catch (e) {
       terminalReady = false;
       toast('发送中断，请确认命令执行情况后重试');
-      scheduleReconnect();
+      scheduleReconnect('发送通道中断');
       return false;
     }
   }
@@ -152,8 +155,7 @@ export const TERMINAL_CLIENT_JS = String.raw`
       if (intentionalClose) return;
       terminalReady = true;
       clearTimeout(readyTimer);
-      clearTimeout(reconnectTimer);
-      reconnectTimer = null;
+      clearReconnectSchedule();
       setBanner(false);
       setStatus('online', '已连接 · ' + NODE_ID + (latency ? ' · ' + latency + 'ms' : ''));
       reconnectAttempts = 0;
@@ -166,7 +168,7 @@ export const TERMINAL_CLIENT_JS = String.raw`
         terminalReady = false;
         setBanner(true, '终端组件连接中断，正在恢复…');
         setStatus('', '恢复中');
-        scheduleReconnect();
+        scheduleReconnect('终端组件连接中断');
       } else if (terminalReady) {
         setStatus('online', '已连接 · ' + NODE_ID + (latency ? ' · ' + latency + 'ms' : ''));
       }
@@ -183,7 +185,7 @@ export const TERMINAL_CLIENT_JS = String.raw`
       setBanner(true, '连接中断，正在尝试恢复…');
       setStatus('', '已中断');
       if (msg.message) toast(msg.message);
-      scheduleReconnect();
+      scheduleReconnect(msg.message ? '连接中断：' + msg.message : '连接中断');
       return;
     }
     if (msg.type === 'error') {
@@ -194,8 +196,7 @@ export const TERMINAL_CLIENT_JS = String.raw`
       terminalReady = false;
       intentionalClose = true;
       clearTimeout(readyTimer);
-      clearTimeout(reconnectTimer);
-      reconnectTimer = null;
+      clearReconnectSchedule();
       clearInterval(pingTimer);
       setStatus('offline', '会话已结束');
       setBanner(false);
@@ -217,6 +218,7 @@ export const TERMINAL_CLIENT_JS = String.raw`
   function attachSocket(url) {
     terminalReady = false;
     pendingInput = [];
+    clearReconnectSchedule();
     clearInterval(pingTimer);
     clearTimeout(readyTimer);
     if (socket) {
@@ -242,7 +244,7 @@ export const TERMINAL_CLIENT_JS = String.raw`
           terminalReady = false;
           setStatus('', '连接超时');
           socket.close();
-          scheduleReconnect();
+          scheduleReconnect('连接超时');
           return;
         }
         pingSentAt = Date.now();
@@ -269,7 +271,7 @@ export const TERMINAL_CLIENT_JS = String.raw`
       if (intentionalClose) return;
       setBanner(true, '连接中断，5 分钟内可恢复…');
       setStatus('', '已断开');
-      scheduleReconnect();
+      scheduleReconnect('连接中断');
     };
 
     socket.onerror = function () {
@@ -279,13 +281,38 @@ export const TERMINAL_CLIENT_JS = String.raw`
     armReadyWatchdog();
   }
 
-  function scheduleReconnect() {
-    if (reconnectTimer || intentionalClose) return;
+  function clearReconnectSchedule() {
+    if (reconnectTimer) clearTimeout(reconnectTimer);
+    if (reconnectCountdownTimer) clearInterval(reconnectCountdownTimer);
+    reconnectTimer = null;
+    reconnectCountdownTimer = null;
+    reconnectDueAt = 0;
+    reconnectReason = '';
+  }
+
+  function renderReconnectCountdown() {
+    var seconds = Math.max(0, Math.ceil((reconnectDueAt - Date.now()) / 1000));
+    setBanner(true, (reconnectReason || '连接中断') + '，' + seconds + ' 秒后重试…');
+  }
+
+  function scheduleReconnect(reason) {
+    if (intentionalClose) return;
+    if (reason) reconnectReason = reason;
+    if (reconnectTimer) {
+      renderReconnectCountdown();
+      return;
+    }
     reconnectAttempts += 1;
     var delay = Math.min(15000, 700 * Math.pow(1.7, Math.min(6, reconnectAttempts)));
-    $('banner-text').textContent = '连接中断，' + Math.ceil(delay / 1000) + 's 后重试…';
+    reconnectDueAt = Date.now() + delay;
+    renderReconnectCountdown();
+    reconnectCountdownTimer = setInterval(renderReconnectCountdown, 1000);
     reconnectTimer = setTimeout(function () {
+      if (reconnectCountdownTimer) clearInterval(reconnectCountdownTimer);
+      reconnectCountdownTimer = null;
       reconnectTimer = null;
+      reconnectDueAt = 0;
+      reconnectReason = '';
       reattach();
     }, delay);
   }
@@ -351,7 +378,7 @@ export const TERMINAL_CLIENT_JS = String.raw`
       setStatus('', '等待终端响应…');
       setBanner(true, '终端组件未响应，正在重新确认会话…');
       if (socket) { try { socket.close(); } catch (e) {} }
-      scheduleReconnect();
+      scheduleReconnect('终端组件未响应');
     }, 20000);
   }
 
@@ -388,12 +415,14 @@ export const TERMINAL_CLIENT_JS = String.raw`
         return;
       }
       failStart(data.message || '创建会话失败');
-      if (/^agent_(offline|timeout|disconnected|send_failed|stopping)$/.test(data.error || '')) scheduleReconnect();
+      if (/^agent_(offline|timeout|disconnected|send_failed|stopping)$/.test(data.error || '')) {
+        scheduleReconnect(data.message || '终端组件暂不可用');
+      }
     }).catch(function () {
       connecting = false;
       if (intentionalClose) return;
       failStart('无法连接服务器，请检查网络');
-      scheduleReconnect();
+      scheduleReconnect('无法连接服务器');
     });
   }
 
@@ -420,7 +449,7 @@ export const TERMINAL_CLIENT_JS = String.raw`
       connecting = false;
       if (intentionalClose) return;
       setBanner(true, e.message || '恢复失败');
-      scheduleReconnect();
+      scheduleReconnect(e.message || '恢复失败');
     });
   }
 
@@ -715,11 +744,11 @@ export const TERMINAL_CLIENT_JS = String.raw`
     });
 
     $('btn-reconnect').addEventListener('click', function () {
-      if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+      clearReconnectSchedule();
       if (sessionId) reattach(); else startSession();
     });
     $('btn-banner-retry').addEventListener('click', function () {
-      if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+      clearReconnectSchedule();
       if (sessionId) reattach(); else startSession();
     });
     $('btn-clear').addEventListener('click', function () { try { term.clear(); } catch (e) {} });

@@ -196,7 +196,7 @@ test('term.open 必须确认；12 秒超时返回失败而非假成功', async (
   assert.equal((await response.json()).error, 'agent_timeout');
 });
 
-test('控制断线立即失败待确认请求，过期回执不能确认新请求', async () => {
+test('控制断线后短暂保留待确认请求，新 Agent 恢复后迁移并重新确认', async () => {
   const h = harness();
   const hub = new h.AgentHub(h.ctx, h.env);
   const agent = h.socket('agent');
@@ -206,10 +206,32 @@ test('控制断线立即失败待确认请求，过期回执不能确认新请�
   assert.equal((await first).ok, false);
   await hub.webSocketMessage(agent, JSON.stringify({ type: 'term.opened', session_id: 'sid', ok: true, request_id: firstId }));
   assert.equal(hub.pending.size, 1);
+  agent.close();
   await hub.webSocketClose(agent);
-  assert.equal((await second).reason, 'agent_disconnected');
+  assert.equal(hub.pending.size, 1);
+  const replacement = h.socket('agent');
+  await hub.webSocketMessage(replacement, JSON.stringify({ type: 'ready', node_id: 'node', version: 'test', instance: 'new' }));
+  const migrated = JSON.parse(replacement.sent.at(-1));
+  assert.equal(migrated.type, 'term.open');
+  assert.notEqual(migrated.request_id, JSON.parse(agent.sent[1]).request_id);
+  await hub.webSocketMessage(replacement, JSON.stringify({ type: 'term.opened', session_id: 'sid', ok: true, request_id: JSON.parse(agent.sent[1]).request_id }));
+  assert.equal(hub.pending.size, 1);
+  await hub.webSocketMessage(replacement, JSON.stringify({ type: 'term.opened', session_id: 'sid', ok: true, request_id: migrated.request_id }));
+  assert.equal((await second).ok, true);
   assert.equal(hub.pending.size, 0);
-  assert.equal(h.timers.size, 0);
+});
+
+test('控制断线且没有替代 Agent 时，恢复窗口到期后才失败', async () => {
+  const h = harness();
+  const hub = new h.AgentHub(h.ctx, h.env);
+  const agent = h.socket('agent');
+  const pending = hub.requestOpen(agent, 'sid', {});
+  await hub.webSocketClose(agent);
+  const timer = [...h.timers.values()].find((x) => x.ms === 3000);
+  assert.ok(timer);
+  timer.fn();
+  assert.equal((await pending).reason, 'agent_disconnected');
+  assert.equal(hub.pending.size, 0);
 });
 
 test('JSON 控制心跳有回执，term.opened 校验 request_id 后才完成', async () => {
