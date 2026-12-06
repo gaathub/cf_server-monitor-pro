@@ -1,0 +1,199 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import vm from 'node:vm';
+import { TERMINAL_CLIENT_JS } from '../src/terminal-client.js';
+
+function harness(fetchImpl = async () => ({ ok: true, status: 200, json: async () => ({ session_id: 'new', ws_url: 'wss://test/ws' }) })) {
+  const elements = new Map();
+  const timers = new Map();
+  const sockets = [];
+  let now = 100000;
+  const element = (id) => {
+    if (!elements.has(id)) elements.set(id, {
+      value: '', textContent: '', style: {}, focus() {},
+      classList: { add() {}, remove() {}, toggle() {} },
+    });
+    return elements.get(id);
+  };
+  const term = { cols: 80, rows: 24, resets: 0, writes: [], reset() { this.resets++; }, write(data) { this.writes.push(data); } };
+  const context = vm.createContext({
+    window: {}, document: { readyState: 'loading', getElementById: element, addEventListener() {} },
+    location: { href: 'https://test/terminal' }, URL, TextEncoder, Uint8Array, DataView, AbortController,
+    Date: class extends Date { static now() { return now; } },
+    localStorage: { getItem() { return null; }, setItem() {} },
+    confirm: () => true, fetch: fetchImpl,
+    setTimeout(fn, ms) { const key = {}; timers.set(key, { fn, ms }); return key; },
+    clearTimeout(key) { timers.delete(key); },
+    setInterval(fn, ms) { const key = {}; timers.set(key, { fn, ms, interval: true }); return key; },
+    clearInterval(key) { timers.delete(key); },
+    WebSocket: class {
+      constructor(url) { this.url = url; this.readyState = 0; this.bufferedAmount = 0; this.sent = []; sockets.push(this); }
+      send(data) { this.sent.push(data); }
+      close() { this.readyState = 3; if (this.onclose) this.onclose(); }
+    },
+  });
+  const exports = 'globalThis.api = { handleControl, handleFrame, attachSocket, assignSession, sendBinary, doSend, reattach, startSession, sendMultiline,'
+    + 'setup: function(t) { term = t; }, stop: function() { intentionalClose = true; },'
+    + 'state: function() { return { sessionId, lastAck, terminalReady, connecting, intentionalClose, reconnectTimer }; } };';
+  vm.runInContext(TERMINAL_CLIENT_JS.replace("  if (document.readyState === 'loading')", exports + "\n  if (document.readyState === 'loading')"), context);
+  const api = context.api;
+  api.setup(term);
+  const fire = (ms) => {
+    const entry = [...timers].find(([, timer]) => timer.ms === ms);
+    assert.ok(entry, '计时器应存在：' + ms);
+    if (!entry[1].interval) timers.delete(entry[0]);
+    entry[1].fn();
+  };
+  const open = () => { const ws = sockets.at(-1); ws.readyState = 1; ws.onopen(); return ws; };
+  return { api, term, element, timers, sockets, fire, open, advance(ms) { now += ms; } };
+}
+
+const settle = () => new Promise(setImmediate);
+function frame(seq) { const data = new ArrayBuffer(5); new DataView(data).setUint32(0, seq); return data; }
+
+test('abort 后普通 pong 不能把界面改回在线，也不能继续发送输入', () => {
+  const h = harness();
+  h.api.assignSession('old');
+  h.api.attachSocket('wss://test/ws');
+  const ws = h.open();
+  h.api.handleControl({ type: 'ready' });
+  h.api.handleControl({ type: 'abort' });
+  h.api.handleControl({ type: 'pong' });
+  assert.equal(h.api.state().terminalReady, false);
+  assert.equal(h.api.sendBinary(new Uint8Array([13])), false);
+  assert.equal(ws.sent.filter((x) => typeof x !== 'string').length, 0);
+  assert.notEqual(h.element('dot').className, 'dot online');
+});
+
+test('Agent=false 的心跳触发恢复，浏览器 WS 在线不等于 PTY 就绪', () => {
+  const h = harness();
+  h.api.attachSocket('wss://test/ws');
+  h.open();
+  h.api.handleControl({ type: 'ready' });
+  h.api.handleControl({ type: 'pong', agent: false });
+  assert.equal(h.api.state().terminalReady, false);
+  assert.ok(h.api.state().reconnectTimer);
+});
+
+test('新会话重置 ack，同一会话重连保留 ack，防止过滤新会话的全部回显', () => {
+  const h = harness();
+  h.api.assignSession('old');
+  h.api.handleFrame(frame(90));
+  h.api.assignSession('old');
+  assert.equal(h.api.state().lastAck, 90);
+  h.api.assignSession('new');
+  assert.equal(h.api.state().lastAck, 0);
+  h.api.handleFrame(frame(1));
+  assert.equal(h.term.writes.length, 2);
+});
+
+test('发送背压或未就绪时保留命令；大输入按 16KiB 分块', () => {
+  const h = harness();
+  h.element('cmd').value = 'echo test';
+  h.api.doSend('echo test');
+  assert.equal(h.element('cmd').value, 'echo test');
+  h.api.attachSocket('wss://test/ws');
+  const ws = h.open();
+  h.api.handleControl({ type: 'ready' });
+  ws.bufferedAmount = 512 * 1024;
+  h.api.doSend('echo test');
+  assert.equal(h.element('cmd').value, 'echo test');
+  ws.bufferedAmount = 0;
+  assert.equal(h.api.sendBinary(new Uint8Array(40000)), true);
+  assert.deepEqual(ws.sent.filter((x) => typeof x !== 'string').map((x) => x.byteLength), [16384, 16384, 7232]);
+});
+
+test('WebSocket 握手卡住时也有就绪超时，随后重新连接', () => {
+  const h = harness();
+  h.api.assignSession('sid');
+  h.api.attachSocket('wss://test/ws');
+  h.fire(20000);
+  assert.equal(h.sockets[0].readyState, 3);
+  assert.ok(h.api.state().reconnectTimer);
+});
+
+test('接入新 socket 后旧连接的迟到消息和关闭事件不影响新连接', () => {
+  const h = harness();
+  h.api.attachSocket('wss://test/old');
+  const old = h.open();
+  const lateMessage = old.onmessage;
+  const lateClose = old.onclose;
+  h.api.attachSocket('wss://test/new');
+  h.open();
+  h.api.handleControl({ type: 'ready' });
+  lateMessage({ data: JSON.stringify({ type: 'abort' }) });
+  lateClose();
+  assert.equal(h.api.state().terminalReady, true);
+});
+
+test('心跳长期无回复时主动断开，不保持假在线', () => {
+  const h = harness();
+  h.api.assignSession('sid');
+  h.api.attachSocket('wss://test/ws');
+  const ws = h.open();
+  h.api.handleControl({ type: 'ready' });
+  h.advance(46000);
+  h.fire(15000);
+  assert.equal(ws.readyState, 3);
+  assert.equal(h.api.state().terminalReady, false);
+});
+
+test('Agent 重启导致原 PTY 丢失时新建会话，并清空旧 ack', async () => {
+  const calls = [];
+  const h = harness(async (url) => {
+    calls.push(url);
+    return url.endsWith('reattach')
+      ? { ok: false, status: 410, json: async () => ({ error: 'session_lost' }) }
+      : { ok: true, status: 200, json: async () => ({ session_id: 'new', ws_url: 'wss://test/ws' }) };
+  });
+  h.api.assignSession('old');
+  h.api.handleFrame(frame(100));
+  h.api.reattach();
+  await settle();
+  assert.equal(h.api.state().sessionId, 'new');
+  assert.equal(h.api.state().lastAck, 0);
+  assert.deepEqual(calls, ['/api/term/reattach', '/api/term/session']);
+});
+
+test('恢复请求进行中关闭会话，迟到响应不能重新打开终端', async () => {
+  let resolve;
+  const h = harness(() => new Promise((done) => { resolve = done; }));
+  h.api.assignSession('sid');
+  h.api.reattach();
+  h.api.reattach();
+  h.api.handleControl({ type: 'terminate' });
+  resolve({ ok: true, status: 200, json: async () => ({ ws_url: 'wss://test/ws' }) });
+  await settle();
+  assert.equal(h.sockets.length, 0);
+  assert.equal(h.api.state().intentionalClose, true);
+});
+
+test('创建请求期间关闭页面意图已生效时，清理迟到创建的会话', async () => {
+  let resolve;
+  const calls = [];
+  const h = harness((url) => {
+    calls.push(url);
+    if (url.endsWith('/close')) return Promise.resolve({ ok: true, json: async () => ({}) });
+    return new Promise((done) => { resolve = done; });
+  });
+  h.api.startSession();
+  h.api.stop();
+  resolve({ ok: true, status: 200, json: async () => ({ session_id: 'late', ws_url: 'wss://test/ws' }) });
+  await settle();
+  assert.equal(h.sockets.length, 0);
+  assert.deepEqual(calls, ['/api/term/session', '/api/term/close']);
+});
+
+test('批量命令遇到连接切换立即停止，将剩余命令保留在输入框', () => {
+  const h = harness();
+  h.api.attachSocket('wss://test/old');
+  h.open();
+  h.api.handleControl({ type: 'ready' });
+  h.api.sendMultiline('echo one\necho two');
+  h.api.attachSocket('wss://test/new');
+  const next = h.open();
+  h.api.handleControl({ type: 'ready' });
+  h.fire(80);
+  assert.equal(h.element('cmd').value, 'echo two');
+  assert.equal(next.sent.filter((x) => typeof x !== 'string').length, 0);
+});

@@ -4,8 +4,12 @@ name="cfmon-term"
 description="CF Server Monitor Terminal Agent"
 command="/opt/cfmon-term/venv/bin/python"
 command_args="-m cfmon_term.main --config /etc/cfmon-term/config.json"
-command_background="yes"
+supervisor="supervise-daemon"
+respawn_delay=3
+respawn_max=0
 pidfile="/run/cfmon-term.pid"
+output_log="/var/log/cfmon-term.log"
+error_log="/var/log/cfmon-term.log"
 directory="/opt/cfmon-term"
 
 export PYTHONPATH="/opt/cfmon-term"

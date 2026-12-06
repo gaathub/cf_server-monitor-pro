@@ -1,0 +1,77 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
+
+// 执行真实 Worker 路由，仅替换宿主导入和外部 DB/DO。
+const source = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8')
+  .replace(/^import[\s\S]*?;\r?\n/gm, '')
+  .replace('export { PresenceHub, AgentHub, TerminalRoom };', '')
+  .replace('export default ', 'globalThis.worker = ');
+
+function harness({ agent = false, opened = { opened: true } } = {}) {
+  const calls = [];
+  const state = { meta: { node: 'node', cols: 80, rows: 24, agentInstance: 'boot-id' }, agent };
+  const env = {
+    API_SECRET: 'test-password',
+    DB: { prepare(sql) { return {
+      bind() { return this; },
+      async first() { return { id: 'node', agent_os: 'debian' }; },
+      async all() { return { results: sql.includes('settings') ? [{ key: 'terminal_enabled', value: 'true' }] : [] }; },
+      async run() { return { meta: { changes: 1 } }; },
+    }; } },
+    TERMINAL: { idFromName: (id) => id, get: () => ({ async fetch(url, init) {
+      calls.push({ url, body: init?.body ? JSON.parse(init.body) : null });
+      return Response.json(url.endsWith('/state') ? state : { ok: true });
+    } }) },
+    AGENT_HUB: { idFromName: (id) => id, get: () => ({ async fetch(url, init) {
+      calls.push({ url, body: JSON.parse(init.body) });
+      return Response.json(opened);
+    } }) },
+  };
+  const context = vm.createContext({
+    console, URL, Request, Response, TextDecoder, Uint8Array, atob,
+    dbInitialized: true, crypto: { randomUUID: () => 'created-session' },
+    safeEqual: (a, b) => a === b, issueTerminalTicket: async () => 'test-ticket',
+  });
+  vm.runInContext(source, context);
+  const request = (path, body) => context.worker.fetch(new Request('https://test/api/term/' + path, {
+    method: 'POST', headers: { Authorization: 'Basic ' + btoa('admin:test-password') }, body: JSON.stringify(body),
+  }), env, {});
+  return { calls, request };
+}
+
+test('数据流健康时浏览器恢复不受控制连接短暂中断影响', async () => {
+  const h = harness({ agent: true, opened: { opened: false, error: 'agent_offline' } });
+  assert.equal((await h.request('reattach', { session: 'sid' })).status, 200);
+  assert.equal(h.calls.some((x) => x.url.endsWith('/open')), false);
+});
+
+test('数据流缺失的恢复请求确认原 PTY，并传递进程实例', async () => {
+  const h = harness();
+  assert.equal((await h.request('reattach', { session: 'sid' })).status, 200);
+  const open = h.calls.find((x) => x.url.endsWith('/open')).body;
+  assert.equal(open.resume, true);
+  assert.equal(open.expected_instance, 'boot-id');
+});
+
+test('恢复确认超时不返回假成功票据', async () => {
+  const h = harness({ opened: { opened: false, error: 'agent_timeout' } });
+  const res = await h.request('reattach', { session: 'sid' });
+  assert.equal(res.status, 409);
+  assert.equal((await res.json()).error, 'agent_timeout');
+});
+
+test('原 PTY 丢失时清理旧 Room，返回 410 让前端新建', async () => {
+  const h = harness({ opened: { opened: false, error: 'session_lost' } });
+  assert.equal((await h.request('reattach', { session: 'sid' })).status, 410);
+  assert.equal(h.calls.find((x) => x.url.endsWith('/terminate')).body.reason, 'session_lost');
+});
+
+test('新建会话等待 Agent 确认，失败时释放 Room 和会话名额', async () => {
+  const h = harness({ opened: { opened: false, error: 'agent_timeout' } });
+  const res = await h.request('session', { node: 'node' });
+  assert.equal(res.status, 409);
+  assert.equal((await res.json()).error, 'agent_timeout');
+  assert.equal(h.calls.find((x) => x.url.endsWith('/terminate')).body.reason, 'agent_timeout');
+});

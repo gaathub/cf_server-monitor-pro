@@ -29,6 +29,10 @@ export const TERMINAL_CLIENT_JS = String.raw`
   var historyIndex = -1;
   var historyDraft = '';
   var renderTimer = null;
+  var readyTimer = null;
+  var terminalReady = false;
+  var connecting = false;
+  var lastMessageAt = 0;
 
   var HIST_KEY = 'cfmon.term.hist.' + NODE_ID;
   var SNIP_KEY = 'cfmon.term.snippets';
@@ -78,8 +82,23 @@ export const TERMINAL_CLIENT_JS = String.raw`
   }
 
   function sendBinary(bytes) {
-    if (!socket || socket.readyState !== 1) return false;
-    try { socket.send(bytes); return true; } catch (e) { return false; }
+    if (!terminalReady || !socket || socket.readyState !== 1) {
+      toast('终端尚未就绪，输入未发送，请恢复后重试');
+      return false;
+    }
+    if (socket.bufferedAmount + bytes.byteLength > 512 * 1024) {
+      toast('待发送内容过多，请稍后分段发送');
+      return false;
+    }
+    try {
+      for (var offset = 0; offset < bytes.byteLength; offset += 16384) socket.send(bytes.subarray(offset, offset + 16384));
+      return true;
+    } catch (e) {
+      terminalReady = false;
+      toast('发送中断，请确认命令执行情况后重试');
+      scheduleReconnect();
+      return false;
+    }
   }
 
   function flushInput() {
@@ -93,6 +112,7 @@ export const TERMINAL_CLIENT_JS = String.raw`
 
   function queueInput(text) {
     if (!text) return;
+    if (!terminalReady) { toast('终端正在恢复，输入未发送'); return; }
     pendingInput.push(text);
     if (/[\r\n\x03\x04\x0c\t]/.test(text)) {
       if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
@@ -100,6 +120,16 @@ export const TERMINAL_CLIENT_JS = String.raw`
       return;
     }
     if (!flushTimer) flushTimer = setTimeout(flushInput, 16);
+  }
+
+  function assignSession(id) {
+    if (sessionId === id) return;
+    sessionId = id;
+    lastAck = 0;
+    lastAckSent = 0;
+    ackBytes = 0;
+    pendingInput = [];
+    if (term) term.reset();
   }
 
   function scheduleAck(len) {
@@ -115,10 +145,15 @@ export const TERMINAL_CLIENT_JS = String.raw`
   function handleControl(msg) {
     if (!msg || !msg.type) return;
     if (msg.type === 'assigned' && msg.session_id) {
-      sessionId = msg.session_id;
+      assignSession(msg.session_id);
       return;
     }
     if (msg.type === 'ready') {
+      if (intentionalClose) return;
+      terminalReady = true;
+      clearTimeout(readyTimer);
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
       setBanner(false);
       setStatus('online', '已连接 · ' + NODE_ID + (latency ? ' · ' + latency + 'ms' : ''));
       reconnectAttempts = 0;
@@ -127,7 +162,14 @@ export const TERMINAL_CLIENT_JS = String.raw`
     }
     if (msg.type === 'pong') {
       if (pingSentAt) latency = Math.max(0, Date.now() - pingSentAt);
-      setStatus('online', '已连接 · ' + NODE_ID + (latency ? ' · ' + latency + 'ms' : ''));
+      if (msg.agent === false) {
+        terminalReady = false;
+        setBanner(true, '终端组件连接中断，正在恢复…');
+        setStatus('', '恢复中');
+        scheduleReconnect();
+      } else if (terminalReady) {
+        setStatus('online', '已连接 · ' + NODE_ID + (latency ? ' · ' + latency + 'ms' : ''));
+      }
       return;
     }
     if (msg.type === 'reset') {
@@ -136,22 +178,25 @@ export const TERMINAL_CLIENT_JS = String.raw`
       return;
     }
     if (msg.type === 'abort') {
+      terminalReady = false;
+      pendingInput = [];
       setBanner(true, '连接中断，正在尝试恢复…');
       setStatus('', '已中断');
+      if (msg.message) toast(msg.message);
+      scheduleReconnect();
       return;
     }
     if (msg.type === 'error') {
       toast(msg.message || '终端错误');
       return;
     }
-    if (msg.type === 'exit') {
+    if (msg.type === 'exit' || msg.type === 'terminate') {
+      terminalReady = false;
       intentionalClose = true;
-      setStatus('offline', '会话已结束');
-      setBanner(false);
-      return;
-    }
-    if (msg.type === 'terminate') {
-      intentionalClose = true;
+      clearTimeout(readyTimer);
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+      clearInterval(pingTimer);
       setStatus('offline', '会话已结束');
       setBanner(false);
       toast('终端会话已结束');
@@ -170,29 +215,45 @@ export const TERMINAL_CLIENT_JS = String.raw`
   }
 
   function attachSocket(url) {
+    terminalReady = false;
+    pendingInput = [];
+    clearInterval(pingTimer);
+    clearTimeout(readyTimer);
     if (socket) {
-      try { socket.onclose = null; socket.close(); } catch (e) {}
+      try { socket.onopen = socket.onmessage = socket.onerror = socket.onclose = null; socket.close(); } catch (e) {}
     }
-    socket = new WebSocket(wsURL(url));
+    var ws = new WebSocket(wsURL(url));
+    socket = ws;
     socket.binaryType = 'arraybuffer';
 
     socket.onopen = function () {
+      if (socket !== ws) return;
+      lastMessageAt = Date.now();
       setBanner(false);
-      setStatus('online', '已连接 · ' + NODE_ID);
+      setStatus('', '终端启动中…');
       doFit();
-      // Always resume, including ack=0: a new/reloaded browser may attach after
-      // the agent has already produced output; the DO replays its ring buffer.
+      // 首次接入也回放，避免漏掉浏览器连接前产生的 shell 提示符。
       sendControl({ type: 'resume', ack: lastAck });
       sendControl({ type: 'resize', cols: term.cols, rows: term.rows });
       if (pingTimer) clearInterval(pingTimer);
       pingTimer = setInterval(function () {
         if (!socket || socket.readyState !== 1) return;
+        if (Date.now() - lastMessageAt > 45000) {
+          terminalReady = false;
+          setStatus('', '连接超时');
+          socket.close();
+          scheduleReconnect();
+          return;
+        }
         pingSentAt = Date.now();
         sendControl({ type: 'ping' });
       }, 15000);
+      armReadyWatchdog();
     };
 
     socket.onmessage = function (ev) {
+      if (socket !== ws) return;
+      lastMessageAt = Date.now();
       if (typeof ev.data === 'string') {
         try { handleControl(JSON.parse(ev.data)); } catch (e) {}
         return;
@@ -201,6 +262,9 @@ export const TERMINAL_CLIENT_JS = String.raw`
     };
 
     socket.onclose = function () {
+      if (socket !== ws) return;
+      terminalReady = false;
+      clearTimeout(readyTimer);
       if (pingTimer) { clearInterval(pingTimer); pingTimer = null; }
       if (intentionalClose) return;
       setBanner(true, '连接中断，5 分钟内可恢复…');
@@ -209,8 +273,10 @@ export const TERMINAL_CLIENT_JS = String.raw`
     };
 
     socket.onerror = function () {
-      try { socket.close(); } catch (e) {}
+      try { ws.close(); } catch (e) {}
     };
+    // 包括 WebSocket 握手卡住的情况，不能只在 onopen 后开始计时。
+    armReadyWatchdog();
   }
 
   function scheduleReconnect() {
@@ -224,48 +290,135 @@ export const TERMINAL_CLIENT_JS = String.raw`
     }, delay);
   }
 
-  function startSession() {
-    setStatus('', '正在建立会话…');
-    fetch('/api/term/session', {
+  function shortUA(ua) {
+    var s = String(ua || '');
+    if (/iphone|ipad|ios/i.test(s)) return 'iPhone/iPad';
+    if (/android/i.test(s)) return 'Android';
+    if (/windows/i.test(s)) return 'Windows';
+    if (/mac os|macintosh/i.test(s)) return 'macOS';
+    if (/linux/i.test(s)) return 'Linux';
+    return s ? s.slice(0, 24) : '未知设备';
+  }
+
+  function timeText(ts) {
+    var n = Number(ts) || 0;
+    if (!n) return '未知时间';
+    try { return new Date(n).toLocaleString(); } catch (e) { return '未知时间'; }
+  }
+
+  function failStart(message) {
+    terminalReady = false;
+    setStatus('offline', '会话创建失败');
+    toast(message);
+    setBanner(true, message);
+  }
+
+  function requestSession(path, body) {
+    var controller = new AbortController();
+    var timeout = setTimeout(function () { controller.abort(); }, 20000);
+    return fetch(path, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       credentials: 'same-origin',
-      body: JSON.stringify({ node: NODE_ID, cols: term.cols, rows: term.rows })
+      signal: controller.signal,
+      body: JSON.stringify(body)
     }).then(function (res) {
       return res.json().then(function (data) { return { ok: res.ok, status: res.status, data: data }; });
-    }).then(function (r) {
-      if (!r.ok) throw new Error(r.data && r.data.error ? r.data.error : '创建会话失败');
-      sessionId = r.data.session_id;
-      attachSocket(r.data.ws_url);
-    }).catch(function (e) {
-      setStatus('offline', '会话创建失败');
-      toast(e.message || '创建会话失败');
-      setBanner(true, e.message || '创建会话失败');
+    }).finally(function () { clearTimeout(timeout); });
+  }
+
+  function closeSession(id) {
+    return requestSession('/api/term/close', { session: id }).catch(function () {});
+  }
+
+  function releaseSession() {
+    if (!sessionId) return;
+    try {
+      fetch('/api/term/close', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ session: sessionId }),
+        keepalive: true
+      }).catch(function () {});
+    } catch (e) {}
+  }
+
+  function armReadyWatchdog() {
+    clearTimeout(readyTimer);
+    readyTimer = setTimeout(function () {
+      if (!sessionId || intentionalClose || terminalReady) return;
+      setStatus('', '等待终端响应…');
+      setBanner(true, '终端组件未响应，正在重新确认会话…');
+      if (socket) { try { socket.close(); } catch (e) {} }
+      scheduleReconnect();
+    }, 20000);
+  }
+
+  function startSession(retried) {
+    if (connecting) return;
+    connecting = true;
+    intentionalClose = false;
+    terminalReady = false;
+    setStatus('', '正在建立会话…');
+    requestSession('/api/term/session', { node: NODE_ID, cols: term.cols, rows: term.rows }).then(function (r) {
+      connecting = false;
+      if (intentionalClose) {
+        if (r.ok) closeSession(r.data.session_id);
+        return;
+      }
+      if (r.ok) {
+        assignSession(r.data.session_id);
+        setBanner(false);
+        attachSocket(r.data.ws_url);
+        return;
+      }
+      var data = r.data || {};
+      if (data.error === 'session_limit' && !retried && data.sessions && data.sessions.length) {
+        var lines = data.sessions.slice(0, 5).map(function (s, i) {
+          return (i + 1) + '. ' + (s.ip || '未知 IP') + ' · ' + shortUA(s.ua) + ' · ' + timeText(s.started_at);
+        }).join('\n');
+        var ask = '该节点终端会话已达上限（' + (data.limit || 5) + ' 个）：\n' + lines
+          + '\n\n是否结束最早的一个会话并继续？';
+        if (window.confirm(ask)) {
+          closeSession(data.sessions[0].id).then(function () { startSession(true); });
+        } else {
+          failStart('已取消：请先关闭一个旧终端会话');
+        }
+        return;
+      }
+      failStart(data.message || '创建会话失败');
+      if (/^agent_(offline|timeout|disconnected|send_failed|stopping)$/.test(data.error || '')) scheduleReconnect();
+    }).catch(function () {
+      connecting = false;
+      if (intentionalClose) return;
+      failStart('无法连接服务器，请检查网络');
+      scheduleReconnect();
     });
   }
 
   function reattach() {
+    if (connecting) return;
     if (!sessionId) { startSession(); return; }
-    fetch('/api/term/reattach', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'same-origin',
-      body: JSON.stringify({ session: sessionId })
-    }).then(function (res) {
-      return res.json().then(function (data) { return { ok: res.ok, status: res.status, data: data }; });
-    }).then(function (r) {
+    connecting = true;
+    intentionalClose = false;
+    terminalReady = false;
+    requestSession('/api/term/reattach', { session: sessionId }).then(function (r) {
+      connecting = false;
+      if (intentionalClose) return;
       if (!r.ok) {
         if (r.status === 404 || r.status === 410) {
-          intentionalClose = true;
-          setBanner(false);
-          setStatus('offline', '会话已结束');
-          toast('会话已结束，请重新打开终端');
+          assignSession('');
+          setStatus('', '会话已结束，正在新建…');
+          startSession();
           return;
         }
         throw new Error(r.data && r.data.error ? r.data.error : '恢复失败');
       }
       attachSocket(r.data.ws_url);
     }).catch(function (e) {
+      connecting = false;
+      if (intentionalClose) return;
       setBanner(true, e.message || '恢复失败');
       scheduleReconnect();
     });
@@ -451,28 +604,35 @@ export const TERMINAL_CLIENT_JS = String.raw`
 
   function sendMultiline(cmd) {
     var lines = cmd.split(/\r?\n/).filter(function (x) { return x.trim() !== ''; });
-    if (!lines.length) return;
+    if (!lines.length) return false;
     var i = 0;
+    var targetSocket = socket;
     var tick = function () {
       if (i >= lines.length) return;
-      var line = lines[i++];
+      var line = lines[i];
       if (line.trim() && !/^\s*#/.test(line)) {
+        if (socket !== targetSocket || !sendBinary(new TextEncoder().encode(line + '\r'))) {
+          $('cmd').value = lines.slice(i).join('\n');
+          toast('批量发送已暂停，未发送的命令已保留');
+          return false;
+        }
         remember(line);
-        sendBinary(new TextEncoder().encode(line + '\r'));
       }
+      i += 1;
       setTimeout(tick, 80);
+      return true;
     };
-    tick();
+    return tick();
   }
 
   function doSend(cmd) {
     if (!cmd || !cmd.trim()) return;
     if (/\r?\n/.test(cmd)) {
       if (!confirm('检测到 ' + cmd.split(/\r?\n/).filter(Boolean).length + ' 行命令，将逐行执行，是否继续？')) return;
-      sendMultiline(cmd);
+      if (!sendMultiline(cmd)) return;
     } else {
+      if (!sendBinary(new TextEncoder().encode(cmd + '\r'))) return;
       remember(cmd);
-      sendBinary(new TextEncoder().encode(cmd + '\r'));
     }
     $('cmd').value = '';
     $('cmd').style.height = '38px';
@@ -577,8 +737,11 @@ export const TERMINAL_CLIENT_JS = String.raw`
     });
     $('btn-close').addEventListener('click', function () {
       intentionalClose = true;
+      releaseSession();
       if (socket) { try { socket.close(); } catch (e) {} }
-      location.href = ADMIN_PATH;
+      // 由后台新标签页打开时直接关掉标签页；否则退回后台。
+      try { window.close(); } catch (e) {}
+      setTimeout(function () { location.href = ADMIN_PATH; }, 150);
     });
 
     var cmd = $('cmd');
@@ -672,6 +835,16 @@ export const TERMINAL_CLIENT_JS = String.raw`
 
     document.addEventListener('visibilitychange', function () {
       if (!document.hidden && socket && socket.readyState > 1) reattach();
+    });
+
+    window.addEventListener('pageshow', function (e) {
+      if (e && e.persisted && socket && socket.readyState > 1) reattach();
+    });
+
+    // 页面真正被关闭/离开时立即释放会话；进入 bfcache（切后台/前进后退）不动它。
+    window.addEventListener('pagehide', function (e) {
+      if (e && e.persisted) return;
+      releaseSession();
     });
   }
 

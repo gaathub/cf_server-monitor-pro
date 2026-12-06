@@ -4,6 +4,8 @@ const SESSION_RETENTION_MS = 5 * 60_000;
 const MAX_SESSION_MS = 12 * 60 * 60_000;
 const IDLE_MS = 30 * 60_000;
 const RING_BYTES = 256 * 1024;
+const HEARTBEAT_MS = 60_000;
+const OPEN_TIMEOUT_MS = 12_000;
 
 function json(data, status = 200) {
   return new Response(JSON.stringify(data), {
@@ -12,11 +14,6 @@ function json(data, status = 200) {
   });
 }
 
-function toB64(bytes) {
-  let s = '';
-  for (const b of bytes) s += String.fromCharCode(b);
-  return btoa(s);
-}
 function fromB64(value) {
   const bin = atob(String(value || ''));
   const out = new Uint8Array(bin.length);
@@ -29,12 +26,20 @@ export class AgentHub extends DurableObject {
     super(ctx, env);
     this.ctx = ctx;
     this.env = env;
+    // session_id -> resolve(term.opened 回执)，用于把“会话真的开出来了”告诉 Worker。
+    this.pending = new Map();
   }
 
   async fetch(request) {
     const url = new URL(request.url);
     if (url.pathname === '/ws' || url.pathname === '/api/term/agent') return this.accept(request);
     if (url.pathname === '/open') return this.open(request);
+    if (url.pathname === '/kill') {
+      const body = await request.json();
+      const ws = this.agentSocket();
+      if (ws) ws.send(JSON.stringify({ type: 'term.kill', session_id: body.session_id }));
+      return json({ delivered: !!ws });
+    }
     if (url.pathname === '/status') return this.status();
     return json({ error: 'not found' }, 404);
   }
@@ -45,6 +50,7 @@ export class AgentHub extends DurableObject {
 
     // 每节点只保留最新的一条控制连接，旧连接在重连后关闭。
     for (const ws of this.ctx.getWebSockets('agent')) {
+      this.finishPending(ws, 'agent_disconnected');
       try { ws.close(1000, 'replaced'); } catch {}
     }
 
@@ -57,7 +63,10 @@ export class AgentHub extends DurableObject {
   }
 
   agentSocket() {
-    return this.ctx.getWebSockets('agent').find((ws) => ws.readyState === undefined || ws.readyState === 1) || null;
+    return this.ctx.getWebSockets('agent').find((ws) => {
+      const a = ws.deserializeAttachment() || {};
+      return ws.readyState === 1 && Date.now() - a.lastSeen < HEARTBEAT_MS;
+    }) || null;
   }
 
   async open(request) {
@@ -65,24 +74,63 @@ export class AgentHub extends DurableObject {
     try { body = await request.json(); } catch {}
     if (!body.session_id) return json({ error: 'missing session' }, 400);
     const ws = this.agentSocket();
-    if (!ws) return json({ online: false, error: 'agent_offline' }, 409);
-    try {
-      ws.send(JSON.stringify({
-        type: 'term.open',
-        session_id: body.session_id,
-        cols: Number(body.cols) || 80,
-        rows: Number(body.rows) || 24,
-      }));
-    } catch {
-      return json({ online: false, error: 'agent_send_failed' }, 409);
+    if (!ws) return json({ online: false, opened: false, error: 'agent_offline' }, 409);
+    const sessionId = String(body.session_id);
+    const ack = await this.requestOpen(ws, sessionId, {
+      cols: Number(body.cols) || 80,
+      rows: Number(body.rows) || 24,
+      resume: !!body.resume,
+      expected_instance: String(body.expected_instance || ''),
+    });
+    if (!ack.ok) {
+      return json({ online: true, opened: false, error: ack.reason || 'agent_error' }, 409);
     }
-    return json({ online: true });
+    return json({ online: true, opened: true, acked: true });
+  }
+
+  requestOpen(ws, sessionId, size) {
+    const previous = this.pending.get(sessionId);
+    if (previous) previous.finish({ ok: false, reason: 'agent_disconnected' });
+    return new Promise((resolve) => {
+      let settled = false;
+      let timer = null;
+      const finish = (result) => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        this.pending.delete(sessionId);
+        resolve(result);
+      };
+      // 未确认不能算成功；断开控制连接时也立即结束等待。
+      timer = setTimeout(() => finish({ ok: false, reason: 'agent_timeout' }), OPEN_TIMEOUT_MS);
+      const requestId = crypto.randomUUID();
+      this.pending.set(sessionId, { ws, requestId, finish });
+      try {
+        ws.send(JSON.stringify({
+          type: 'term.open',
+          session_id: sessionId,
+          cols: size.cols,
+          rows: size.rows,
+          resume: size.resume,
+          expected_instance: size.expected_instance,
+          request_id: requestId,
+        }));
+      } catch (e) {
+        finish({ ok: false, reason: 'agent_send_failed' });
+      }
+    });
+  }
+
+  finishPending(ws, reason) {
+    for (const entry of this.pending.values()) {
+      if (entry.ws === ws) entry.finish({ ok: false, reason });
+    }
   }
 
   async status() {
     const ws = this.agentSocket();
     const a = ws ? (ws.deserializeAttachment() || {}) : {};
-    return json({ online: !!ws, node_id: a.nodeId || '', version: a.version || '', connected_at: a.connectedAt || 0 });
+    return json({ online: !!ws, node_id: a.nodeId || '', version: a.version || '', instance: a.instance || '', connected_at: a.connectedAt || 0 });
   }
 
   async webSocketMessage(ws, message) {
@@ -96,11 +144,19 @@ export class AgentHub extends DurableObject {
     let data = null;
     try { data = JSON.parse(message); } catch {}
     if (!data) return;
+    const attachment = ws.deserializeAttachment() || {};
+    attachment.lastSeen = Date.now();
+    ws.serializeAttachment(attachment);
+    if (data.type === 'ping') {
+      try { ws.send(JSON.stringify({ type: 'pong' })); } catch {}
+      return;
+    }
     if (data.type === 'ready') {
       const a = ws.deserializeAttachment() || {};
       a.version = String(data.version || '').slice(0, 40);
       a.nodeId = String(data.node_id || a.nodeId || '');
       a.lastSeen = Date.now();
+      a.instance = String(data.instance || '');
       ws.serializeAttachment(a);
       if (a.nodeId) {
         try {
@@ -110,15 +166,23 @@ export class AgentHub extends DurableObject {
       }
       return;
     }
-    if (data.type === 'term.exited') {
-      const a = ws.deserializeAttachment() || {};
-      a.lastSeen = Date.now();
-      ws.serializeAttachment(a);
+    if (data.type === 'term.opened') {
+      const sid = String(data.session_id || '');
+      const entry = sid ? this.pending.get(sid) : null;
+      if (entry && entry.ws === ws && (!data.request_id || data.request_id === entry.requestId)) {
+        entry.finish({ ok: !!data.ok, reason: String(data.reason || 'agent_error') });
+      }
+      return;
     }
   }
 
   async webSocketClose(ws) {
-    // 连接关闭后没有需要保留的状态；会话由 TerminalRoom 负责收尾。
+    this.finishPending(ws, 'agent_disconnected');
+  }
+
+  async webSocketError(ws) {
+    this.finishPending(ws, 'agent_disconnected');
+    try { ws.close(1011, 'control_error'); } catch {}
   }
 }
 
@@ -131,26 +195,39 @@ export class TerminalRoom extends DurableObject {
     this.ring = [];
     this.seq = 0;
     this.lastAck = 0;
-    this.lastActivity = Date.now();
     this.closed = false;
     ctx.blockConcurrencyWhile(async () => {
       this.meta = (await ctx.storage.get('meta')) || null;
       this.seq = Number(await ctx.storage.get('seq')) || 0;
       this.lastAck = Number(await ctx.storage.get('lastAck')) || 0;
       const saved = await ctx.storage.get('ring');
-      if (Array.isArray(saved)) {
+      const chunks = await ctx.storage.list({ prefix: 'out:' });
+      this.ring = [...chunks].map(([key, data]) => ({ seq: Number(key.slice(4)), data: new Uint8Array(data) }));
+      // 兼容已有会话：一次迁移旧缓冲，之后每帧独立保存，避免超过单值大小限制。
+      if (!this.ring.length && Array.isArray(saved)) {
         this.ring = saved
           .map((x) => ({ seq: Number(x.seq) || 0, data: fromB64(x.data) }))
           .filter((x) => x.seq > 0 && x.data.length);
+      }
+      this.seq = Math.max(this.seq, ...this.ring.map((x) => x.seq));
+      if (saved) {
+        await ctx.storage.transaction(async (tx) => {
+          for (const item of this.ring) await tx.put(this.outputKey(item.seq), item.data);
+          await tx.put('seq', this.seq);
+          await tx.delete('ring');
+        });
       }
     });
   }
 
   browserSocket() {
-    return this.ctx.getWebSockets('browser').find((ws) => ws.readyState === undefined || ws.readyState === 1) || null;
+    return this.ctx.getWebSockets('browser').find((ws) => ws.readyState === 1) || null;
   }
   agentSocket() {
-    return this.ctx.getWebSockets('agent').find((ws) => ws.readyState === undefined || ws.readyState === 1) || null;
+    return this.ctx.getWebSockets('agent').find((ws) => {
+      const a = ws.deserializeAttachment() || {};
+      return ws.readyState === 1 && Date.now() - a.lastSeen < HEARTBEAT_MS;
+    }) || null;
   }
 
   async fetch(request) {
@@ -187,16 +264,20 @@ export class TerminalRoom extends DurableObject {
       ua: String(body.ua || ''),
       used: [],
       absentSince: Date.now(),
-      agentAbsentSince: 0,
+      agentAbsentSince: Date.now(),
+      lastActivity: Date.now(),
     };
     await this.ctx.storage.put('meta', this.meta);
-    try {
-      await this.env.DB.prepare(
-        `INSERT INTO terminal_audit (id, node_id, actor, ip, ua, started_at, bytes_in, bytes_out, end_reason)
-         VALUES (?, ?, ?, ?, ?, ?, 0, 0, '')`
-      ).bind(this.meta.session, this.meta.node, this.meta.actor, this.meta.ip, this.meta.ua, this.meta.createdAt).run();
-    } catch (e) {
-      console.error('audit insert failed', e && e.message);
+    // Worker 侧在创建会话时已经写入审计行（含并发配额校验），这里默认不重复写。
+    if (body.audit !== false) {
+      try {
+        await this.env.DB.prepare(
+          `INSERT INTO terminal_audit (id, node_id, actor, ip, ua, started_at, bytes_in, bytes_out, end_reason)
+           VALUES (?, ?, ?, ?, ?, ?, 0, 0, '')`
+        ).bind(this.meta.session, this.meta.node, this.meta.actor, this.meta.ip, this.meta.ua, this.meta.createdAt).run();
+      } catch (e) {
+        console.error('终端审计写入失败', e && e.message);
+      }
     }
     await this.ctx.storage.setAlarm(Date.now() + 60_000);
     return json({ ok: true });
@@ -249,8 +330,10 @@ export class TerminalRoom extends DurableObject {
     }
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
-    server.serializeAttachment({ role: 'agent', at: Date.now() });
+    server.serializeAttachment({ role: 'agent', lastSeen: Date.now() });
     this.ctx.acceptWebSocket(server, ['agent']);
+    const instance = request.headers.get('X-Agent-Instance') || '';
+    if (instance) this.meta.agentInstance = instance;
     const browser = this.browserSocket();
     if (browser) {
       this.meta.absentSince = 0;
@@ -269,7 +352,14 @@ export class TerminalRoom extends DurableObject {
     const tags = this.ctx.getTags(ws);
     const isBrowser = tags.includes('browser');
     const isAgent = tags.includes('agent');
-    this.lastActivity = Date.now();
+    // 被新连接替换的旧 socket 不再允许转发或结束新会话。
+    if (isBrowser && ws !== this.browserSocket()) return;
+    if (isAgent) {
+      if (this.ctx.getWebSockets('agent').find((s) => s.readyState === 1) !== ws) return;
+      const a = ws.deserializeAttachment() || {};
+      a.lastSeen = Date.now();
+      ws.serializeAttachment(a);
+    }
 
     if (typeof message === 'string') {
       let data = null;
@@ -281,28 +371,34 @@ export class TerminalRoom extends DurableObject {
     }
 
     const bytes = message instanceof ArrayBuffer ? new Uint8Array(message) : message;
+    this.meta.lastActivity = Date.now();
     if (isBrowser) {
       const agent = this.agentSocket();
       if (agent) {
         this.meta.bytesIn = Number(this.meta.bytesIn || 0) + bytes.byteLength;
-        try { agent.send(bytes); } catch { await this.terminate('agent_send_failed'); }
+        try { agent.send(bytes); } catch { await this.markAgentAbsent(agent); }
+        await this.ctx.storage.put('meta', this.meta);
+      } else {
+        const browser = this.browserSocket();
+        if (browser) browser.send(JSON.stringify({ type: 'abort', reason: 'agent_unavailable', message: '终端暂不可用，本次输入未发送，请恢复后确认重试。' }));
       }
       return;
     }
     if (isAgent) {
       this.meta.bytesOut = Number(this.meta.bytesOut || 0) + bytes.byteLength;
-      this.pushOutput(bytes);
+      await this.pushOutput(bytes);
     }
   }
 
   async onBrowserControl(data) {
     if (data.type === 'resize') {
+      this.meta.cols = Math.max(2, Math.min(500, Number(data.cols) || 80));
+      this.meta.rows = Math.max(2, Math.min(300, Number(data.rows) || 24));
       const agent = this.agentSocket();
       if (agent) {
-        const cols = Math.max(2, Math.min(500, Number(data.cols) || 80));
-        const rows = Math.max(2, Math.min(300, Number(data.rows) || 24));
-        try { agent.send(JSON.stringify({ type: 'resize', cols, rows })); } catch {}
+        try { agent.send(JSON.stringify({ type: 'resize', cols: this.meta.cols, rows: this.meta.rows })); } catch {}
       }
+      await this.ctx.storage.put('meta', this.meta);
       return;
     }
     if (data.type === 'ack') {
@@ -314,8 +410,12 @@ export class TerminalRoom extends DurableObject {
       return;
     }
     if (data.type === 'ping') {
+      const agent = this.agentSocket();
+      if (agent) {
+        try { agent.send(JSON.stringify({ type: 'ping' })); } catch { await this.markAgentAbsent(agent); }
+      }
       const browser = this.browserSocket();
-      if (browser) { try { browser.send(JSON.stringify({ type: 'pong', ts: Date.now() })); } catch {} }
+      if (browser) { try { browser.send(JSON.stringify({ type: 'pong', agent: !!this.agentSocket(), ts: Date.now() })); } catch {} }
       return;
     }
     if (data.type === 'terminate') {
@@ -334,36 +434,50 @@ export class TerminalRoom extends DurableObject {
     }
   }
 
-  pushOutput(bytes) {
-    const seq = ++this.seq;
-    const frame = new Uint8Array(4 + bytes.byteLength);
-    new DataView(frame.buffer).setUint32(0, seq);
-    frame.set(bytes, 4);
+  outputKey(seq) {
+    return 'out:' + String(seq).padStart(10, '0');
+  }
 
-    const copy = new Uint8Array(bytes);
-    this.ring.push({ seq, data: copy });
-    this.trimRing();
+  async pushOutput(bytes) {
+    // 在存储提交后才发给浏览器；短暂阻止并发，保证编号、回放和发送顺序一致。
+    return this.ctx.blockConcurrencyWhile(async () => {
+      const seq = ++this.seq;
+      const frame = new Uint8Array(4 + bytes.byteLength);
+      new DataView(frame.buffer).setUint32(0, seq);
+      frame.set(bytes, 4);
 
-    const browser = this.browserSocket();
-    if (browser) {
-      try { browser.send(frame); } catch {
-        this.markBrowserAbsent();
+      const copy = new Uint8Array(bytes);
+      this.ring.push({ seq, data: copy });
+      const removed = [];
+      let total = this.ring.reduce((sum, item) => sum + item.data.byteLength, 0);
+      while (total > RING_BYTES && this.ring.length > 1) {
+        const item = this.ring.shift();
+        total -= item.data.byteLength;
+        removed.push(this.outputKey(item.seq));
       }
-    } else if (!this.meta.absentSince) {
-      this.markBrowserAbsent();
-    }
-    if (this.seq % 64 === 0) {
-      this.ctx.storage.put('seq', this.seq).catch(() => {});
-      this.ctx.storage.put('lastAck', this.lastAck).catch(() => {});
-    }
+      await this.ctx.storage.transaction(async (tx) => {
+        await tx.put({ seq, meta: this.meta, [this.outputKey(seq)]: copy });
+        if (removed.length) await tx.delete(removed);
+      });
+
+      const browser = this.browserSocket();
+      if (browser) {
+        try { browser.send(frame); } catch {
+          await this.markBrowserAbsent();
+        }
+      } else if (!this.meta.absentSince) {
+        await this.markBrowserAbsent();
+      }
+    });
   }
 
   replay(ack) {
     const browser = this.browserSocket();
     if (!browser) return;
     const first = this.ring.length ? this.ring[0].seq : 0;
-    if (ack > 0 && first > 0 && ack < first - 1) {
+    if (ack > this.seq || (ack > 0 && first > 0 && ack < first - 1)) {
       try { browser.send(JSON.stringify({ type: 'reset' })); } catch {}
+      ack = 0;
     }
     for (const item of this.ring) {
       if (item.seq <= ack) continue;
@@ -374,29 +488,26 @@ export class TerminalRoom extends DurableObject {
     }
   }
 
-  trimRing() {
-    let total = 0;
-    for (let i = this.ring.length - 1; i >= 0; i--) {
-      total += this.ring[i].data.byteLength;
-      if (total > RING_BYTES) {
-        this.ring = this.ring.slice(i + 1);
-        break;
-      }
-    }
-  }
-
   async markBrowserAbsent() {
     if (!this.meta || this.closed) return;
     if (!this.meta.absentSince) {
       this.meta.absentSince = Date.now();
       try {
         await this.ctx.storage.put('meta', this.meta);
-        await this.ctx.storage.put('seq', this.seq);
-        await this.ctx.storage.put('lastAck', this.lastAck);
-        await this.ctx.storage.put('ring', this.ring.map((x) => ({ seq: x.seq, data: toB64(x.data) })));
-        await this.ctx.storage.setAlarm(Date.now() + SESSION_RETENTION_MS);
+        await this.ctx.storage.setAlarm(Date.now() + 60_000);
       } catch {}
     }
+  }
+
+  async markAgentAbsent(ws) {
+    try { ws.close(1011, 'agent_disconnected'); } catch {}
+    if (!this.meta.agentAbsentSince) this.meta.agentAbsentSince = Date.now();
+    await this.ctx.storage.put('meta', this.meta);
+    const browser = this.browserSocket();
+    if (browser) {
+      try { browser.send(JSON.stringify({ type: 'abort', reason: 'agent_disconnected' })); } catch {}
+    }
+    await this.ctx.storage.setAlarm(Date.now() + 60_000);
   }
 
   async webSocketClose(ws) {
@@ -412,18 +523,12 @@ export class TerminalRoom extends DurableObject {
     if (tags.includes('agent')) {
       const currentAgent = this.agentSocket();
       if (currentAgent && currentAgent !== ws) return;
-      // Agent 网络抖动：保留会话 5 分钟等待同一 session 重连；进程真死了就等超时。
-      this.meta.agentAbsentSince = Date.now();
-      try { await this.ctx.storage.put('meta', this.meta); } catch {}
-      const browser = this.browserSocket();
-      if (browser) {
-        try { browser.send(JSON.stringify({ type: 'abort', reason: 'agent_disconnected' })); } catch {}
-      }
-      await this.ctx.storage.setAlarm(Date.now() + 60_000);
+      await this.markAgentAbsent(ws);
     }
   }
 
   async webSocketError(ws) {
+    try { ws.close(1011, 'socket_error'); } catch {}
     return this.webSocketClose(ws);
   }
 
@@ -438,6 +543,11 @@ export class TerminalRoom extends DurableObject {
       try { ws.close(1000, 'terminate'); } catch {}
     }
     if (this.meta) {
+      // stream 已断开时仍通过控制连接回收 PTY；Agent 本地保留期限负责兜底。
+      try {
+        const hub = this.env.AGENT_HUB.get(this.env.AGENT_HUB.idFromName(this.meta.node));
+        await hub.fetch('https://hub/kill', { method: 'POST', body: JSON.stringify({ session_id: this.meta.session }) });
+      } catch (e) { console.warn('终端清理控制消息未送达', this.meta.session, e.message); }
       try {
         await this.env.DB.prepare(
           `UPDATE terminal_audit SET ended_at = ?, bytes_in = ?, bytes_out = ?, end_reason = ?
@@ -450,7 +560,7 @@ export class TerminalRoom extends DurableObject {
           this.meta.session,
         ).run();
       } catch (e) {
-        console.error('audit update failed', e && e.message);
+        console.error('终端审计更新失败', e && e.message);
       }
     }
     try { await this.ctx.storage.deleteAll(); } catch {}
@@ -461,6 +571,10 @@ export class TerminalRoom extends DurableObject {
     const now = Date.now();
     const browser = this.browserSocket();
     const agent = this.agentSocket();
+    if (!agent && !this.meta.agentAbsentSince) {
+      this.meta.agentAbsentSince = now;
+      await this.ctx.storage.put('meta', this.meta);
+    }
 
     if (!browser && !agent) {
       const browserGone = this.meta.absentSince && now - this.meta.absentSince > SESSION_RETENTION_MS;
@@ -476,7 +590,7 @@ export class TerminalRoom extends DurableObject {
       return this.terminate('browser_absent_timeout');
     }
     if (now - this.meta.createdAt > MAX_SESSION_MS) return this.terminate('max_duration');
-    if (browser && now - this.lastActivity > IDLE_MS) return this.terminate('idle_timeout');
+    if (browser && now - (this.meta.lastActivity || this.meta.createdAt) > IDLE_MS) return this.terminate('idle_timeout');
 
     await this.ctx.storage.setAlarm(now + 60_000);
   }

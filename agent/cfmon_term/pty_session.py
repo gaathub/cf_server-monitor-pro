@@ -9,7 +9,6 @@ import signal
 import struct
 import termios
 import time
-from threading import Event
 from typing import Awaitable, Callable, Optional
 
 
@@ -24,13 +23,6 @@ class PtySession:
         self.pid: int = 0
         self.fd: int = -1
         self.closed = False
-        self.created_at = time.time()
-        self._stop = Event()
-        self._reader_added = False
-
-    @property
-    def alive(self) -> bool:
-        return not self.closed and self.pid > 0
 
     def start(self) -> None:
         env = os.environ.copy()
@@ -65,62 +57,68 @@ class PtySession:
         except OSError:
             pass
 
-    def write(self, data: bytes) -> None:
-        if self.closed or self.fd < 0 or not data:
-            return
-        try:
-            os.write(self.fd, data)
-        except OSError:
-            self.close()
+    async def write(self, data: bytes) -> None:
+        """补齐短写；缓冲区暂满时等待可写，不能把 EAGAIN 当作 PTY 退出。"""
+        if self.closed or self.fd < 0:
+            raise OSError(errno.EBADF, "终端已关闭")
+        loop = asyncio.get_running_loop()
+        fd = self.fd
+        remaining = memoryview(data)
+        while remaining:
+            try:
+                count = os.write(fd, remaining)
+                if count <= 0:
+                    raise OSError(errno.EIO, "终端写入失败")
+                remaining = remaining[count:]
+            except InterruptedError:
+                continue
+            except BlockingIOError:
+                ready = loop.create_future()
+
+                def writable() -> None:
+                    if not ready.done():
+                        ready.set_result(None)
+
+                loop.add_writer(fd, writable)
+                try:
+                    await ready
+                finally:
+                    loop.remove_writer(fd)
 
     async def pump(self, send: Callable[[bytes], Awaitable[None]]) -> None:
         """Read PTY in 64KB chunks and await send for natural backpressure."""
         loop = asyncio.get_running_loop()
-        ready = asyncio.Event()
-
-        def on_readable() -> None:
-            ready.set()
-
         if self.fd < 0:
             return
-        loop.add_reader(self.fd, on_readable)
-        self._reader_added = True
-        try:
-            while not self._stop.is_set():
-                await ready.wait()
-                ready.clear()
-                loop.remove_reader(self.fd)
-                self._reader_added = False
-                try:
-                    data = os.read(self.fd, 65536)
-                except BlockingIOError:
-                    loop.add_reader(self.fd, on_readable)
-                    self._reader_added = True
-                    continue
-                except OSError as exc:
-                    if exc.errno == errno.EIO:
-                        break
-                    break
-                if not data:
-                    break
-                await send(data)
-                if self._stop.is_set():
-                    break
-                loop.add_reader(self.fd, on_readable)
-                self._reader_added = True
-        finally:
-            if self._reader_added:
-                try:
-                    loop.remove_reader(self.fd)
-                except Exception:
-                    pass
-                self._reader_added = False
+        fd = self.fd
+        while not self.closed:
+            ready = loop.create_future()
+
+            def readable() -> None:
+                if not ready.done():
+                    ready.set_result(None)
+
+            loop.add_reader(fd, readable)
+            try:
+                await ready
+            finally:
+                loop.remove_reader(fd)
+            try:
+                data = os.read(fd, 65536)
+            except BlockingIOError:
+                continue
+            except OSError as exc:
+                if exc.errno == errno.EIO:
+                    return
+                raise
+            if not data:
+                return
+            await send(data)
 
     def close(self) -> None:
         if self.closed:
             return
         self.closed = True
-        self._stop.set()
         if self.fd >= 0:
             try:
                 os.close(self.fd)

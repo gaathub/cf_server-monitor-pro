@@ -7,10 +7,10 @@ import platform
 import socket
 from typing import TYPE_CHECKING
 
-import websockets
-from websockets.exceptions import ConnectionClosed, InvalidStatus
+from websockets.exceptions import ConnectionClosed, InvalidStatusCode
 
 from . import __version__
+from .connection import Heartbeat, connect
 from .protocol import decode, encode
 
 if TYPE_CHECKING:
@@ -24,26 +24,14 @@ class ControlConnection:
 
     def __init__(self, agent: "Agent"):
         self.agent = agent
-        self.ws = None
 
     async def run(self) -> None:
         config = self.agent.config
         backoff = 1.0
         while not self.agent.stopping:
             try:
-                url = config.ws_url("/api/term/agent")
-                async with websockets.connect(
-                    url,
-                    extra_headers={
-                        "X-Node-Id": config.node_id,
-                        "X-Node-Token": config.token,
-                    },
-                    ping_interval=20,
-                    ping_timeout=20,
-                    max_size=1024 * 1024,
-                    close_timeout=5,
-                ) as ws:
-                    self.ws = ws
+                async with connect(config, "/api/term/agent", self.agent.instance) as ws:
+                    heartbeat = Heartbeat(ws)
                     backoff = 1.0
                     await ws.send(encode({
                         "type": "ready",
@@ -53,39 +41,29 @@ class ControlConnection:
                         "arch": platform.machine(),
                         "host": socket.gethostname(),
                         "pid": os.getpid(),
+                        "instance": self.agent.instance,
                     }))
-                    log.info("control connected: %s", config.node_id[:8])
-                    hb = asyncio.create_task(self._heartbeat(ws))
+                    log.info("控制连接已建立：节点 %s，进程 %s，实例 %s", config.node_id[:8], os.getpid(), self.agent.instance[:8])
+                    hb = asyncio.create_task(heartbeat.run())
                     try:
                         async for message in ws:
+                            heartbeat.touch()
                             if isinstance(message, str):
                                 await self._handle(ws, message)
                     finally:
                         hb.cancel()
                         await asyncio.gather(hb, return_exceptions=True)
-            except InvalidStatus as exc:
-                status = getattr(exc.response, "status_code", 0)
-                log.warning("control rejected (%s), check node token", status)
-                await asyncio.sleep(min(30.0, backoff))
+            except InvalidStatusCode as exc:
+                log.warning("控制连接被拒绝（HTTP %s），请检查节点凭据或服务状态", exc.status_code)
             except (ConnectionClosed, OSError, asyncio.TimeoutError) as exc:
-                log.info("control disconnected: %s", exc)
+                log.info("控制连接已断开：%s", exc)
             except Exception as exc:
-                log.warning("control error: %s", exc)
-            finally:
-                self.ws = None
+                log.warning("控制连接异常：%s", exc)
 
             if self.agent.stopping:
                 break
             await asyncio.sleep(backoff)
             backoff = min(30.0, backoff * 1.8)
-
-    async def _heartbeat(self, ws) -> None:
-        try:
-            while True:
-                await asyncio.sleep(25)
-                await ws.send(encode({"type": "ping"}))
-        except Exception:
-            return
 
     async def _handle(self, ws, message: str) -> None:
         data = decode(message)
@@ -95,11 +73,23 @@ class ControlConnection:
         if kind == "term.open":
             session_id = str(data.get("session_id") or "")
             if session_id:
-                self.agent.open_session(
+                ok, reason = self.agent.open_session(
                     session_id,
                     int(data.get("cols") or 80),
                     int(data.get("rows") or 24),
+                    resume=bool(data.get("resume")),
+                    expected_instance=str(data.get("expected_instance") or ""),
                 )
+                try:
+                    await ws.send(encode({
+                        "type": "term.opened",
+                        "session_id": session_id,
+                        "ok": ok,
+                        "reason": reason,
+                        "request_id": data.get("request_id", ""),
+                    }))
+                except Exception:
+                    pass
         elif kind == "term.kill":
             session_id = str(data.get("session_id") or "")
             if session_id:

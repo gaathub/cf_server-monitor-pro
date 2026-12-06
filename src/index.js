@@ -19,6 +19,58 @@ import {
 
 export { PresenceHub, AgentHub, TerminalRoom };
 
+function terminalSessionBrief(row) {
+  return {
+    id: row.id,
+    ip: row.ip || '',
+    ua: row.ua || '',
+    started_at: Number(row.started_at) || 0,
+  };
+}
+
+function terminalOpenErrorText(reason) {
+  switch (reason) {
+    case 'agent_offline': return '该节点的终端组件未连接（请确认 Agent 已安装并运行）';
+    case 'agent_timeout': return '终端组件无响应，请稍后重试';
+    case 'agent_limit': return '终端组件会话数已达上限，请关闭其他会话后重试';
+    case 'pty_start_failed': return '服务器无法创建终端进程（可能是资源不足或权限问题）';
+    case 'agent_send_failed': return '与终端组件的通信失败，请重试';
+    case 'agent_disconnected': return '终端组件连接中断，请稍后重试';
+    case 'agent_stopping': return '终端组件正在退出，请稍后重试';
+    case 'session_lost': return '终端组件已重启或原终端已退出，请新建会话';
+    default: return '终端启动失败：' + reason;
+  }
+}
+
+// 读取某节点仍然存活的终端会话；Room 已消失/已关闭的审计行顺手标记结束。
+async function listLiveTermSessions(env, nodeId, roomState) {
+  const live = [];
+  let rows = [];
+  try {
+    const res = await env.DB.prepare(
+      `SELECT id, ip, ua, started_at FROM terminal_audit
+       WHERE node_id = ? AND (ended_at IS NULL OR ended_at = 0)
+       ORDER BY started_at ASC`
+    ).bind(nodeId).all();
+    rows = res.results || [];
+  } catch (e) {
+    return live;
+  }
+  for (const row of rows) {
+    let state = null;
+    try { state = await roomState(row.id); } catch (e) { state = null; }
+    if (state && state.meta && !state.closed) {
+      live.push(row);
+      continue;
+    }
+    try {
+      await env.DB.prepare(`UPDATE terminal_audit SET ended_at = ?, end_reason = 'stale' WHERE id = ?`)
+        .bind(Date.now(), row.id).run();
+    } catch (e) {}
+  }
+  return live;
+}
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
@@ -247,16 +299,56 @@ export default {
 
     if (request.method === 'POST' && url.pathname === '/api/term/session') {
       if (!checkAuth(request)) return authResponse(sys.admin_title);
-      if (String(sys.terminal_enabled) !== 'true') return jsonOut({ error: 'terminal_disabled' }, 403);
+      if (String(sys.terminal_enabled) !== 'true') return jsonOut({ error: 'terminal_disabled', message: '网页终端未开启' }, 403);
       let body = {};
       try { body = await request.json(); } catch {}
       const nodeId = String(body.node || '');
-      if (!nodeId) return jsonOut({ error: 'missing_node' }, 400);
+      if (!nodeId) return jsonOut({ error: 'missing_node', message: '缺少节点 ID' }, 400);
       const node = await env.DB.prepare('SELECT id, name, agent_os FROM servers WHERE id = ?').bind(nodeId).first();
-      if (!node) return jsonOut({ error: 'node_not_found' }, 404);
-      if (node.agent_os === 'windows') return jsonOut({ error: 'unsupported_os' }, 400);
+      if (!node) return jsonOut({ error: 'node_not_found', message: '节点不存在' }, 404);
+      if (node.agent_os === 'windows') return jsonOut({ error: 'unsupported_os', message: 'Windows 节点不支持网页终端' }, 400);
+
+      // 会话上限以 D1 的 terminal_audit 为准，保留当前站点配置。
+      const termLimit = Math.max(1, Math.min(20, parseInt(sys.terminal_max_sessions, 10) || 2));
+      const active = await listLiveTermSessions(env, nodeId, async (id) => {
+        const stRes = await roomFor(id).fetch('https://room/state');
+        return stRes.ok ? stRes.json() : null;
+      });
+      if (active.length >= termLimit) {
+        return jsonOut({
+          error: 'session_limit',
+          message: `该节点终端会话已达上限（${termLimit} 个），请先关闭一个旧会话，或选择接管。`,
+          limit: termLimit,
+          sessions: active.map(terminalSessionBrief),
+        }, 409);
+      }
 
       const sessionId = crypto.randomUUID();
+      const startedAt = Date.now();
+      const ua = (request.headers.get('User-Agent') || '').slice(0, 300);
+
+      // 原子占位：并发打开也不会把会话数顶过上限。
+      const claim = await env.DB.prepare(
+        `INSERT INTO terminal_audit (id, node_id, actor, ip, ua, started_at, bytes_in, bytes_out, end_reason)
+         SELECT ?, ?, ?, ?, ?, ?, 0, 0, ''
+         WHERE (SELECT COUNT(*) FROM terminal_audit WHERE node_id = ? AND (ended_at IS NULL OR ended_at = 0)) < ?`
+      ).bind(sessionId, nodeId, 'admin', clientIp, ua, startedAt, nodeId, termLimit).run();
+      const changed = claim && claim.meta ? Number(claim.meta.changes) : NaN;
+      let claimed = changed > 0;
+      if (!Number.isFinite(changed)) {
+        // 某些 D1 版本对 INSERT..SELECT 的 changes 可能缺失，退化为按主键确认。
+        const row = await env.DB.prepare('SELECT id FROM terminal_audit WHERE id = ?').bind(sessionId).first();
+        claimed = !!row;
+      }
+      if (!claimed) {
+        return jsonOut({
+          error: 'session_limit',
+          message: `该节点终端会话已达上限（${termLimit} 个），请先关闭一个旧会话，或选择接管。`,
+          limit: termLimit,
+          sessions: active.map(terminalSessionBrief),
+        }, 409);
+      }
+
       const room = roomFor(sessionId);
       const init = await room.fetch('https://room/init', {
         method: 'POST',
@@ -269,27 +361,41 @@ export default {
           rows: Number(body.rows) || 24,
           actor: 'admin',
           ip: clientIp,
-          ua: request.headers.get('User-Agent') || '',
+          ua,
+          audit: false, // 审计行已在上面的原子占位中写入
         }),
       });
-      if (!init.ok) return jsonOut({ error: 'session_init_failed' }, 500);
+      if (!init.ok) {
+        await env.DB.prepare(`UPDATE terminal_audit SET ended_at = ?, end_reason = 'init_failed' WHERE id = ?`)
+          .bind(Date.now(), sessionId).run().catch(() => {});
+        return jsonOut({ error: 'session_init_failed', message: '终端会话初始化失败，请重试' }, 500);
+      }
 
-      const opened = await hubFor(nodeId).fetch('https://hub/open', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          session_id: sessionId,
-          cols: Number(body.cols) || 80,
-          rows: Number(body.rows) || 24,
-        }),
-      });
-      if (!opened.ok) {
+      let opened = null;
+      try {
+        const openRes = await hubFor(nodeId).fetch('https://hub/open', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            session_id: sessionId,
+            cols: Number(body.cols) || 80,
+            rows: Number(body.rows) || 24,
+          }),
+        });
+        opened = await openRes.json().catch(() => null);
+        if (!opened) opened = { opened: false, error: 'agent_offline' };
+      } catch (e) {
+        opened = { opened: false, error: 'agent_offline' };
+      }
+
+      if (!opened.opened) {
+        const reason = String(opened.error || 'agent_offline');
         await room.fetch('https://room/terminate', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ reason: 'agent_offline' }),
-        });
-        return jsonOut({ error: 'agent_offline' }, 409);
+          body: JSON.stringify({ reason }),
+        }).catch(() => {});
+        return jsonOut({ error: reason, message: terminalOpenErrorText(reason) }, 409);
       }
 
       const ticket = await issueTerminalTicket(env, nodeId, sessionId);
@@ -299,6 +405,24 @@ export default {
         expires_in: 60,
       });
     }
+
+    // 关闭终端会话：页面关闭/点“关闭”时立即释放名额，不必等保留期。
+    if (request.method === 'POST' && url.pathname === '/api/term/close') {
+      if (!checkAuth(request)) return authResponse(sys.admin_title);
+      let body = {};
+      try { body = await request.json(); } catch {}
+      const sessionId = String(body.session || '');
+      if (!sessionId) return jsonOut({ error: 'missing_session', message: '缺少会话 ID' }, 400);
+      try {
+        await roomFor(sessionId).fetch('https://room/terminate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ reason: 'user_close' }),
+        });
+      } catch (e) {}
+      return jsonOut({ ok: true });
+    }
+
 
     if (request.method === 'POST' && url.pathname === '/api/term/reattach') {
       if (!checkAuth(request)) return authResponse(sys.admin_title);
@@ -313,6 +437,30 @@ export default {
       if (state.closed) return jsonOut({ error: 'session_closed' }, 410);
       if (state.meta.node && !(await env.DB.prepare('SELECT id FROM servers WHERE id = ?').bind(state.meta.node).first())) {
         return jsonOut({ error: 'node_not_found' }, 404);
+      }
+      // 数据流失联时确认原 PTY 仍在；健康的数据流不依赖控制通道重新握手。
+      if (!state.agent) {
+        const openedRes = await hubFor(state.meta.node).fetch('https://hub/open', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            session_id: sessionId,
+            cols: state.meta.cols,
+            rows: state.meta.rows,
+            resume: true,
+            expected_instance: state.meta.agentInstance || '',
+          }),
+        });
+        const opened = await openedRes.json();
+        if (!opened.opened) {
+          if (opened.error === 'session_lost') {
+            await roomFor(sessionId).fetch('https://room/terminate', {
+              method: 'POST', body: JSON.stringify({ reason: 'session_lost' }),
+            });
+            return jsonOut({ error: 'session_lost', message: terminalOpenErrorText('session_lost') }, 410);
+          }
+          return jsonOut({ error: opened.error, message: terminalOpenErrorText(opened.error) }, 409);
+        }
       }
       const ticket = await issueTerminalTicket(env, state.meta.node, sessionId);
       return jsonOut({
@@ -1932,7 +2080,12 @@ EOF
             rc-update add cfmon-term default >/dev/null 2>&1
             rc-service cfmon-term restart
           fi
-          echo "✅ 网页终端组件已安装（仅 Linux）"
+          if { command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet cfmon-term; } ||
+             { ! command -v systemctl >/dev/null 2>&1 && rc-service cfmon-term status >/dev/null 2>&1; }; then
+            echo "✅ 网页终端组件已启动（连接状态请在面板确认）"
+          else
+            echo "⚠️ 网页终端服务未正常启动，请检查 cfmon-term 服务日志"
+          fi
         else
           echo "⚠️ 终端组件下载/依赖安装失败，跳过网页终端"
         fi
