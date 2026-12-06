@@ -8,6 +8,8 @@ import { PresenceHub } from './presence.js';
 import { AgentHub, TerminalRoom } from './terminal.js';
 import { terminalPageHtml } from './terminal-page.js';
 import { TERMINAL_CLIENT_JS } from './terminal-client.js';
+import { NUM_TICKER_JS } from './num-ticker.js';
+import { DOM_PATCH_JS } from './dom-patch.js';
 import agentBundle from './cfmon-term.tar.gz';
 import {
   issuePresenceTicket,
@@ -15,6 +17,7 @@ import {
   verifyTicket,
   deriveAgentToken,
   verifyAgentToken,
+  safeEqual,
 } from './terminal-auth.js';
 
 export { PresenceHub, AgentHub, TerminalRoom };
@@ -71,8 +74,7 @@ async function listLiveTermSessions(env, nodeId, roomState) {
   return live;
 }
 
-export default {
-  async fetch(request, env, ctx) {
+async function handleRequest(request, env, ctx) {
     const url = new URL(request.url);
     const host = url.origin;
     const myDomain = url.hostname;
@@ -161,26 +163,56 @@ export default {
     // ==========================================
     // 1. 认证机制与全局设置加载
     // ==========================================
+    // 认证：用户名/密码优先取环境变量（CF 控制台 → 设置 → 变量和机密），
+    // 未配置时保持旧行为：用户名 admin、密码 API_SECRET。
+    const authUsername = String(env.ADMIN_USER || 'admin').trim() || 'admin';
+    const authPassword = String(env.ADMIN_PASS || env.API_SECRET || '');
+    const LATIN1 = (bytes) => {
+      let s = '';
+      for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+      return s;
+    };
     const checkAuth = (req) => {
+      if (!authPassword) return false;
       const authHeader = req.headers.get('Authorization');
       if (!authHeader) return false;
       const [scheme, encoded] = authHeader.split(' ');
-      if (scheme !== 'Basic' || !encoded) return false;
-      let decoded = '';
+      if (String(scheme).toLowerCase() !== 'basic' || !encoded) return false;
+      let bytes = null;
       try {
         const raw = atob(encoded);
-        const bytes = new Uint8Array(raw.length);
+        bytes = new Uint8Array(raw.length);
         for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
-        decoded = new TextDecoder().decode(bytes);
       } catch {
         return false;
       }
-      const [username, password] = decoded.split(':');
-      return username === 'admin' && password === env.API_SECRET;
+      // 浏览器对 Basic 凭据的编码可能是 UTF-8，也可能是 Latin-1，两种都试。
+      const candidates = [];
+      try { candidates.push(new TextDecoder('utf-8').decode(bytes)); } catch {}
+      candidates.push(LATIN1(bytes));
+      for (const decoded of candidates) {
+        const sep = decoded.indexOf(':');
+        if (sep < 0) continue;
+        const username = decoded.slice(0, sep);
+        const password = decoded.slice(sep + 1);
+        // 密码里允许出现冒号，只按第一个冒号切分。
+        if (safeEqual(username, authUsername) && safeEqual(password, authPassword)) return true;
+      }
+      return false;
     };
 
-    const authResponse = (realmTitle) => new Response('Unauthorized', {
-      status: 401, headers: { 'WWW-Authenticate': `Basic realm="${realmTitle}"` }
+    // 全站统一一个 Basic realm：浏览器按 realm 缓存凭据，
+    // 后台标题与站点标题各用一个 realm 会导致反复弹登录框。
+    const AUTH_REALM = 'CF-Monitor';
+    const authConfigTag = (env.ADMIN_USER ? 'user:env' : 'user:default')
+      + ',' + (env.ADMIN_PASS ? 'pass:env' : (env.API_SECRET ? 'pass:api' : 'pass:none'));
+    const authResponse = () => new Response('Unauthorized', {
+      status: 401,
+      headers: {
+        'WWW-Authenticate': `Basic realm="${AUTH_REALM}", charset="UTF-8"`,
+        'X-Auth-Config': authConfigTag,
+        'Cache-Control': 'no-store',
+      }
     });
 
     let sys = {
@@ -190,8 +222,8 @@ export default {
       admin_path: '/admin', asset_currency: '元', seed_nodes: '', tg_notify: 'false', tg_bot_token: '', tg_chat_id: '',
       auto_reset_traffic: 'false', report_interval: '5', ping_node_ct: 'default', ping_node_cu: 'default', ping_node_cm: 'default',
       frequency_mode: 'fixed', report_interval_public: '10', report_interval_idle: '30', presence_state: '{}',
-      terminal_enabled: 'false', terminal_max_sessions: '2', terminal_idle_minutes: '30', terminal_max_hours: '12', terminal_require_reauth: 'true',
-      offline_threshold: '30', alert_threshold: '120',
+      terminal_enabled: 'false', terminal_max_sessions: '5', terminal_idle_minutes: '30', terminal_max_hours: '12', terminal_require_reauth: 'true',
+      offline_threshold: '30', alert_threshold: '120', num_anim: 'true',
       enable_popup: 'false', popup_content: '<h3>📢 公告</h3><p>欢迎来到 Server Monitor Pro！<br>这是自定义弹窗内容，支持 HTML 排版。</p>'
     };
 
@@ -308,8 +340,8 @@ export default {
       if (!node) return jsonOut({ error: 'node_not_found', message: '节点不存在' }, 404);
       if (node.agent_os === 'windows') return jsonOut({ error: 'unsupported_os', message: 'Windows 节点不支持网页终端' }, 400);
 
-      // 会话上限以 D1 的 terminal_audit 为准，保留当前站点配置。
-      const termLimit = Math.max(1, Math.min(20, parseInt(sys.terminal_max_sessions, 10) || 2));
+      // 会话上限以 D1 的 terminal_audit 为准：默认 5 个，后台可调。
+      const termLimit = Math.max(1, Math.min(20, parseInt(sys.terminal_max_sessions, 10) || 5));
       const active = await listLiveTermSessions(env, nodeId, async (id) => {
         const stRes = await roomFor(id).fetch('https://room/state');
         return stRes.ok ? stRes.json() : null;
@@ -332,7 +364,7 @@ export default {
         `INSERT INTO terminal_audit (id, node_id, actor, ip, ua, started_at, bytes_in, bytes_out, end_reason)
          SELECT ?, ?, ?, ?, ?, ?, 0, 0, ''
          WHERE (SELECT COUNT(*) FROM terminal_audit WHERE node_id = ? AND (ended_at IS NULL OR ended_at = 0)) < ?`
-      ).bind(sessionId, nodeId, 'admin', clientIp, ua, startedAt, nodeId, termLimit).run();
+      ).bind(sessionId, nodeId, authUsername, clientIp, ua, startedAt, nodeId, termLimit).run();
       const changed = claim && claim.meta ? Number(claim.meta.changes) : NaN;
       let claimed = changed > 0;
       if (!Number.isFinite(changed)) {
@@ -359,7 +391,7 @@ export default {
           name: node.name || nodeId,
           cols: Number(body.cols) || 80,
           rows: Number(body.rows) || 24,
-          actor: 'admin',
+          actor: authUsername,
           ip: clientIp,
           ua,
           audit: false, // 审计行已在上面的原子占位中写入
@@ -553,12 +585,21 @@ export default {
     const getCmds = async (s) => {
         let cmd = ''; let unCmd = '';
         const osType = s.agent_os === 'alpine' ? 'alpine' : (s.agent_os === 'windows' ? 'windows' : 'debian');
+        // API_SECRET 仍是探针通信密钥；缺失时不要让后台渲染直接抛异常（会显示 1101）。
+        if (!env.API_SECRET) {
+            return { cmd: '未配置 API_SECRET：请先在 Worker 的变量/机密中设置，再复制安装命令', unCmd: '', osType };
+        }
         if (osType === 'windows') {
             cmd = `i`+'rm' + ` "${host}/install.ps1?id=${s.id}&secret=${env.API_SECRET}" | ` + `i`+'ex';
             unCmd = `Stop-ScheduledTask -TaskName CFProbeAgent -EA 0; Unregister-ScheduledTask -TaskName CFProbeAgent -Confirm:$false -EA 0; `+`R`+`emove-Item -Path C:\\ProgramData\\CFProbe -Recurse -Force -EA 0; Write-Host Uninstall_Success`;
         } else {
             const shellType = osType === 'alpine' ? 'sh' : 'bash';
-            const termToken = await deriveAgentToken(env, s.id, s.term_epoch || 0);
+            let termToken = '';
+            try {
+                termToken = await deriveAgentToken(env, s.id, s.term_epoch || 0);
+            } catch (e) {
+                termToken = ''; // 取不到终端 token 时只更新指标，不影响安装
+            }
             cmd = `c`+'url -sL' + ` ${host}/install.sh?os=${osType} | ${shellType} -s ${s.id} ${env.API_SECRET} ${termToken}`;
             if (osType === 'alpine') {
                 unCmd = `rc-service cf-probe stop; rc-update del cf-probe default; `+`r`+`m -f /et`+`c/init.d/cf-probe /us`+`r/local/bin/cf-probe.sh; echo Uninstall_Success`;
@@ -1233,6 +1274,11 @@ export default {
                 <small style="color:#64748b;">Windows 节点只保留指标上报，不提供终端</small>
               </div>
               <div class="form-group">
+                <label>🔢 单节点终端会话上限</label>
+                <input type="number" id="cfg_terminal_max_sessions" value="${sys.terminal_max_sessions || '5'}" min="1" max="20" placeholder="默认 5 个">
+                <small style="color:#64748b;">同一节点同时打开的终端数，超出时会提示关闭或接管旧会话</small>
+              </div>
+              <div class="form-group">
                 <label>📊 当前频率状态</label>
                 <div id="freq_status" style="font-size:12px;color:#475569;padding:6px 8px;background:#f1f5f9;border-radius:6px;">读取中…</div>
               </div>
@@ -1269,6 +1315,7 @@ export default {
               <div class="checkbox-group"><input type="checkbox" id="cfg_show_expire" ${sys.show_expire === 'true' ? 'checked' : ''}><label for="cfg_show_expire">在前台显示 <b>到期时间</b></label></div>
               <div class="checkbox-group"><input type="checkbox" id="cfg_show_bw" ${sys.show_bw === 'true' ? 'checked' : ''}><label for="cfg_show_bw">在前台显示 <b>带宽徽章</b></label></div>
               <div class="checkbox-group"><input type="checkbox" id="cfg_show_tf" ${sys.show_tf === 'true' ? 'checked' : ''}><label for="cfg_show_tf">在前台显示 <b>流量配额徽章</b></label></div>
+              <div class="checkbox-group"><input type="checkbox" id="cfg_num_anim" ${sys.num_anim !== 'false' ? 'checked' : ''}><label for="cfg_num_anim"><b>数字平滑动画</b>（关闭后数字直接跳到最新值）</label></div>
               
               <hr style="margin: 15px 0; border: none; border-top: 1px dashed #ccc;">
               <label style="font-size: 14px; font-weight: 600; margin-bottom: 10px; display: block; color: #0284c7;">⚙️ 安全与路由控制</label>
@@ -1419,6 +1466,7 @@ export default {
                 show_expire: document.getElementById('cfg_show_expire').checked ? 'true' : 'false',
                 show_bw: document.getElementById('cfg_show_bw').checked ? 'true' : 'false',
                 show_tf: document.getElementById('cfg_show_tf').checked ? 'true' : 'false',
+                num_anim: document.getElementById('cfg_num_anim').checked ? 'true' : 'false',
                 show_admin_btn: document.getElementById('cfg_show_admin_btn').checked ? 'true' : 'false',
                 admin_path: document.getElementById('cfg_admin_path').value || '/admin',
                 asset_currency: document.getElementById('cfg_asset_currency').value || '元',
@@ -1431,6 +1479,7 @@ export default {
                 report_interval_public: document.getElementById('cfg_report_interval_public').value || '10',
                 report_interval_idle: document.getElementById('cfg_report_interval_idle').value || '30',
                 terminal_enabled: document.getElementById('cfg_terminal_enabled').value || 'false',
+                terminal_max_sessions: document.getElementById('cfg_terminal_max_sessions').value || '5',
                 offline_threshold: document.getElementById('cfg_offline_threshold').value || '30',
                 alert_threshold: document.getElementById('cfg_alert_threshold').value || '120',
                 enable_popup: document.getElementById('cfg_enable_popup').checked ? 'true' : 'false',
@@ -1479,7 +1528,10 @@ export default {
             alert('✅ 卸载命令已复制！去对应 VPS 执行即可完全清理探针残留。');
           }
           function openTerminal(id) {
-            location.href = '${sys.admin_path}/terminal?node=' + encodeURIComponent(id);
+            const url = '${sys.admin_path}/terminal?node=' + encodeURIComponent(id);
+            // 默认在新标签页打开终端；被浏览器拦截时退回当前页。
+            const win = window.open(url, '_blank');
+            if (!win) location.href = url;
           }
           function openEditModal(id, name, group, price, expire, bw, traffic, osType, isHidden, resetDay) {
             document.getElementById('editId').value = id;
@@ -2360,6 +2412,10 @@ rm -f /tmp/cf_install.sh
         const flagHtml = flagCode !== 'xx' ? `<img src="https://flagcdn.com/24x18/${flagCode}.png" alt="${flagCode}" style="vertical-align: middle; margin-right: 8px; border-radius: 3px;">` : '🏳️';
         const isOnline = (Date.now() - server.last_updated) < offlineThresMs;
         const statusHtml = isOnline ? '<span style="background:#10b981; color:white; padding:2px 8px; border-radius:12px; font-size:12px; font-weight:bold;">在线</span>' : '<span style="background:#ef4444; color:white; padding:2px 8px; border-radius:12px; font-size:12px; font-weight:bold;">离线</span>';
+        const dSwapUsedBytes = parseFloat(server.swap_used || 0) * 1048576;
+        const dSwapTotalBytes = parseFloat(server.swap_total || 0) * 1048576;
+        const dDiskUsedBytes = parseFloat(server.disk_used || 0) * 1048576;
+        const dDiskTotalBytes = parseFloat(server.disk_total || 0) * 1048576;
 
         const detailHtml = `<!DOCTYPE html>
         <html>
@@ -2369,7 +2425,7 @@ rm -f /tmp/cf_install.sh
           <title>${server.name} - ${sys.site_title}</title>
           ${sys.custom_head || ''}
           <style>
-            body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background-color: #f4f5f7; color: #333; margin: 0; padding: 0; }
+            body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background-color: #f4f5f7; color: #333; margin: 0; padding: 0; font-variant-numeric: tabular-nums; }
             ${themeStyles}
             .stat-label { color: #888; margin-bottom: 5px; font-size: 12px; }
             .stat-val { font-weight: bold; font-size: 14px; color: inherit; }
@@ -2381,6 +2437,7 @@ rm -f /tmp/cf_install.sh
           </style>
         </head>
         <body class="${sys.theme || 'theme1'}">
+          <script>window.__NUM_ANIM__ = ${sys.num_anim !== 'false'};</script>
           <div class="container" style="max-width: 1200px; margin: 0 auto; padding: 20px;">
             <div style="margin-bottom: 20px;">
               <a href="/" style="color: #3b82f6; text-decoration: none; font-weight: bold; font-size: 16px; display:inline-flex; align-items:center;">← 返回大盘</a>
@@ -2396,7 +2453,7 @@ rm -f /tmp/cf_install.sh
                 <div><div class="stat-label">系统</div><div class="stat-val" id="d-os">${server.os || '-'}</div></div>
                 <div><div class="stat-label">虚拟化</div><div class="stat-val" id="d-virt">${server.virt || '-'}</div></div>
                 <div><div class="stat-label">Load</div><div class="stat-val" id="d-load">${server.load_avg || '-'}</div></div>
-                <div><div class="stat-label">上传 / 下载</div><div class="stat-val"><span id="d-tx">${formatBytes(server.net_tx)}</span> / <span id="d-rx">${formatBytes(server.net_rx)}</span></div></div>
+                <div><div class="stat-label">上传 / 下载</div><div class="stat-val"><span data-tk="d:tx" data-tk-kind="bytes" data-tk-mode="mono" data-tk-val="${parseFloat(server.net_tx || 0)}">${formatBytes(server.net_tx)}</span> / <span data-tk="d:rx" data-tk-kind="bytes" data-tk-mode="mono" data-tk-val="${parseFloat(server.net_rx || 0)}">${formatBytes(server.net_rx)}</span></div></div>
                 <div><div class="stat-label">启动时间</div><div class="stat-val" id="d-boot">${server.boot_time || '-'}</div></div>
                 <div><div class="stat-label">CPU</div><div class="stat-val" id="d-cpuinfo">${server.cpu_info || '-'}</div></div>
               </div>
@@ -2405,46 +2462,46 @@ rm -f /tmp/cf_install.sh
             <div class="detail-grid">
               <div class="chart-card" style="padding: 20px; border-radius: 12px; position: relative;">
                  <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px;">
-                   <span class="card-title" style="font-weight:bold;">CPU</span><span id="txt-cpu" class="stat-val" style="font-weight:bold;">0%</span>
+                   <span class="card-title" style="font-weight:bold;">CPU</span><span id="txt-cpu" class="stat-val" style="font-weight:bold;"><span data-tk="d:cpu" data-tk-kind="pct" data-tk-dec="2" data-tk-val="${parseFloat(server.cpu || 0)}">${server.cpu || '0'}</span>%</span>
                  </div>
                  <div style="height: 180px;"><canvas id="chart-cpu"></canvas></div>
               </div>
               
               <div class="chart-card" style="padding: 20px; border-radius: 12px; position: relative;">
                  <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px;">
-                   <span class="card-title" style="font-weight:bold;">内存</span><span id="txt-ram" class="stat-val" style="font-weight:bold;">0%</span>
+                   <span class="card-title" style="font-weight:bold;">内存</span><span id="txt-ram" class="stat-val" style="font-weight:bold;"><span data-tk="d:ram" data-tk-kind="pct" data-tk-dec="2" data-tk-val="${parseFloat(server.ram || 0)}">${server.ram || '0'}</span>%</span>
                  </div>
-                 <div style="font-size: 12px; color: #888; position: absolute; top: 45px; left: 20px;">Swap: <span id="txt-swap">0 / 0</span></div>
+                 <div style="font-size: 12px; color: #888; position: absolute; top: 45px; left: 20px;">Swap: <span data-tk="d:swapused" data-tk-kind="bytes" data-tk-val="${dSwapUsedBytes}">${formatBytes(server.swap_used * 1048576)}</span> / <span data-tk="d:swaptotal" data-tk-kind="bytes" data-tk-val="${dSwapTotalBytes}">${formatBytes(server.swap_total * 1048576)}</span></div>
                  <div style="height: 180px;"><canvas id="chart-ram"></canvas></div>
               </div>
 
               <div class="chart-card" style="padding: 20px; border-radius: 12px; position: relative;">
                  <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 30px;">
-                   <span class="card-title" style="font-weight:bold;">磁盘</span><span id="txt-disk" class="stat-val" style="font-weight:bold;">0%</span>
+                   <span class="card-title" style="font-weight:bold;">磁盘</span><span id="txt-disk" class="stat-val" style="font-weight:bold;"><span data-tk="d:disk" data-tk-kind="pct" data-tk-dec="0" data-tk-val="${parseFloat(server.disk || 0)}">${server.disk || '0'}</span>%</span>
                  </div>
                  <div class="stat-bar-full" style="height: 24px; border-radius: 12px; background: rgba(150,150,150,0.1); border: 1px solid rgba(150,150,150,0.2); overflow: hidden;">
-                    <div id="bar-disk" style="height: 100%; border-radius: 12px; background: #3b82f6; width: 0%; transition: width 0.5s;"></div>
+                    <div id="bar-disk" data-tk-bar="d:disk" data-tk-kind="pct" data-tk-val="${parseFloat(server.disk || 0)}" style="height: 100%; border-radius: 12px; background: #3b82f6; width: ${parseFloat(server.disk || 0)}%;"></div>
                  </div>
-                 <div style="text-align: right; font-size: 13px; color: #888; margin-top: 15px;" id="txt-disk-detail">0 / 0</div>
+                 <div style="text-align: right; font-size: 13px; color: #888; margin-top: 15px;" id="txt-disk-detail"><span data-tk="d:diskused" data-tk-kind="bytes" data-tk-val="${dDiskUsedBytes}">${formatBytes((server.disk_used || 0) * 1048576)}</span> / <span data-tk="d:disktotal" data-tk-kind="bytes" data-tk-val="${dDiskTotalBytes}">${formatBytes((server.disk_total || 0) * 1048576)}</span></div>
               </div>
 
               <div class="chart-card" style="padding: 20px; border-radius: 12px; position: relative;">
                  <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px;">
-                   <span class="card-title" style="font-weight:bold;">进程数</span><span id="txt-proc" class="stat-val" style="font-weight:bold;">0</span>
+                   <span class="card-title" style="font-weight:bold;">进程数</span><span id="txt-proc" class="stat-val" style="font-weight:bold;"><span data-tk="d:proc" data-tk-kind="int" data-tk-val="${parseFloat(server.processes || 0)}">${server.processes || '0'}</span></span>
                  </div>
                  <div style="height: 180px;"><canvas id="chart-proc"></canvas></div>
               </div>
 
               <div class="chart-card" style="padding: 20px; border-radius: 12px; position: relative;">
                  <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px;">
-                   <span class="card-title" style="font-weight:bold;">网络速度</span><span class="stat-val" style="font-weight:bold;"><span style="color:#10b981;">↓</span> <span id="txt-net-in">0 B/s</span> | <span style="color:#3b82f6;">↑</span> <span id="txt-net-out">0 B/s</span></span>
+                   <span class="card-title" style="font-weight:bold;">网络速度</span><span class="stat-val" style="font-weight:bold;"><span style="color:#10b981;">↓</span> <span id="txt-net-in" data-tk="d:nin" data-tk-kind="bps" data-tk-val="${parseFloat(server.net_in_speed || 0)}">${formatBytes(server.net_in_speed || 0)}/s</span> | <span style="color:#3b82f6;">↑</span> <span id="txt-net-out" data-tk="d:nout" data-tk-kind="bps" data-tk-val="${parseFloat(server.net_out_speed || 0)}">${formatBytes(server.net_out_speed || 0)}/s</span></span>
                  </div>
                  <div style="height: 180px;"><canvas id="chart-net"></canvas></div>
               </div>
 
               <div class="chart-card" style="padding: 20px; border-radius: 12px; position: relative;">
                  <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px;">
-                   <span class="card-title" style="font-weight:bold;">TCP / UDP</span><span class="stat-val" style="font-weight:bold;">TCP <span id="txt-tcp">0</span> | UDP <span id="txt-udp">0</span></span>
+                   <span class="card-title" style="font-weight:bold;">TCP / UDP</span><span class="stat-val" style="font-weight:bold;">TCP <span id="txt-tcp" data-tk="d:tcp" data-tk-kind="int" data-tk-val="${parseFloat(server.tcp_conn || 0)}">${server.tcp_conn || '0'}</span> | UDP <span id="txt-udp" data-tk="d:udp" data-tk-kind="int" data-tk-val="${parseFloat(server.udp_conn || 0)}">${server.udp_conn || '0'}</span></span>
                  </div>
                  <div style="height: 180px;"><canvas id="chart-conn"></canvas></div>
               </div>
@@ -2461,6 +2518,7 @@ rm -f /tmp/cf_install.sh
           </div>
 
           <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+          <script>${NUM_TICKER_JS}</script>
           <script>
             const serverId = "${idParam}";
             let charts = {};
@@ -2536,6 +2594,11 @@ rm -f /tmp/cf_install.sh
               });
             }
 
+            function setTk(key, value) {
+               const el = document.querySelector('[data-tk="' + key + '"], [data-tk-bar="' + key + '"]');
+               if (el) el.setAttribute('data-tk-val', String(value));
+            }
+
             document.addEventListener('DOMContentLoaded', () => {
                charts.cpu = initChart('chart-cpu', 'CPU (%)', null, 'rgba(59, 130, 246, 1)');
                charts.ram = initChart('chart-ram', '内存 (%)', null, 'rgba(16, 185, 129, 1)');
@@ -2543,6 +2606,7 @@ rm -f /tmp/cf_install.sh
                charts.net = initChart('chart-net', '下载', '上传', 'rgba(16, 185, 129, 1)', 'rgba(59, 130, 246, 1)', true);
                charts.conn = initChart('chart-conn', 'TCP', 'UDP', 'rgba(245, 158, 11, 1)', 'rgba(236, 72, 153, 1)');
                charts.ping = initPingChart();
+               if (window.NumTicker) window.NumTicker.sync(document);
                fetchData(); setInterval(fetchData, 4000);
             });
 
@@ -2558,23 +2622,25 @@ rm -f /tmp/cf_install.sh
                   document.getElementById('d-virt').innerText = data.virt;
                   document.getElementById('d-load').innerText = data.load_avg;
                   document.getElementById('d-boot').innerText = data.boot_time;
-                  document.getElementById('d-tx').innerText = formatBytesJs(data.net_tx);
-                  document.getElementById('d-rx').innerText = formatBytesJs(data.net_rx);
                   document.getElementById('d-cpuinfo').innerText = data.cpu_info;
 
-                  document.getElementById('txt-cpu').innerText = data.cpu + '%';
-                  document.getElementById('txt-ram').innerText = data.ram + '%';
-                  document.getElementById('txt-swap').innerText = formatBytesJs(data.swap_used * 1048576) + ' / ' + formatBytesJs(data.swap_total * 1048576);
-                  document.getElementById('txt-disk').innerText = data.disk + '%';
-                  document.getElementById('bar-disk').style.width = data.disk + '%';
-                  document.getElementById('bar-disk').style.background = parseFloat(data.disk) > 80 ? '#ef4444' : '#3b82f6';
-                  document.getElementById('txt-disk-detail').innerText = formatBytesJs(data.disk_used * 1048576) + ' / ' + formatBytesJs(data.disk_total * 1048576);
-                  
-                  document.getElementById('txt-proc').innerText = data.processes;
-                  document.getElementById('txt-net-in').innerText = formatBytesJs(data.net_in_speed) + '/s';
-                  document.getElementById('txt-net-out').innerText = formatBytesJs(data.net_out_speed) + '/s';
-                  document.getElementById('txt-tcp').innerText = data.tcp_conn;
-                  document.getElementById('txt-udp').innerText = data.udp_conn;
+                  setTk('d:tx', data.net_tx);
+                  setTk('d:rx', data.net_rx);
+                  setTk('d:cpu', data.cpu);
+                  setTk('d:ram', data.ram);
+                  setTk('d:swapused', parseFloat(data.swap_used || 0) * 1048576);
+                  setTk('d:swaptotal', parseFloat(data.swap_total || 0) * 1048576);
+                  setTk('d:disk', data.disk);
+                  setTk('d:diskused', parseFloat(data.disk_used || 0) * 1048576);
+                  setTk('d:disktotal', parseFloat(data.disk_total || 0) * 1048576);
+                  setTk('d:proc', data.processes);
+                  setTk('d:nin', data.net_in_speed);
+                  setTk('d:nout', data.net_out_speed);
+                  setTk('d:tcp', data.tcp_conn);
+                  setTk('d:udp', data.udp_conn);
+                  const barDisk = document.getElementById('bar-disk');
+                  if (barDisk) barDisk.style.background = parseFloat(data.disk) > 80 ? '#ef4444' : '#3b82f6';
+                  if (window.NumTicker) window.NumTicker.sync(document);
 
                   let history = { time: [], cpu: [], ram: [], proc: [], net_in: [], net_out: [], tcp: [], udp: [], ping_ct: [], ping_cu: [], ping_cm: [], ping_bd: [] };
                   try { if (data.history) history = JSON.parse(data.history); } catch(e) {}
@@ -2691,7 +2757,7 @@ rm -f /tmp/cf_install.sh
       let rankHtmlServer = `<span id="ajax-rank-server" style="font-size:12px;color:#f59e0b;font-weight:bold;margin-left:5px;" title="全网排名">(加载排名...)</span>`;
       let rankHtmlAsset = `<span id="ajax-rank-asset" style="font-size:12px;color:#f59e0b;font-weight:bold;margin-left:5px;" title="全网排名">(加载排名...)</span>`;
 
-      let filterTagsHtml = `<span class="filter-tag" data-code="all" onclick="setFilter('all')">全部 ${visibleServersCount}</span>`;
+      let filterTagsHtml = `<span class="filter-tag" data-code="all" onclick="setFilter('all')">全部 <span data-tk="g:servers" data-tk-kind="int" data-tk-val="${visibleServersCount}">${visibleServersCount}</span></span>`;
       for (const [code, count] of Object.entries(countryStats)) {
           const lowerCode = code.toLowerCase();
           const flagCode = lowerCode === 'tw' ? 'cn' : lowerCode; // 仅替换旗帜图片为五星红旗
@@ -2739,11 +2805,13 @@ rm -f /tmp/cf_install.sh
 
             const rx_val_str = formatBytes(sys.auto_reset_traffic === 'true' ? parseFloat(server.monthly_rx || 0) : parseFloat(server.net_rx || 0));
             const tx_val_str = formatBytes(sys.auto_reset_traffic === 'true' ? parseFloat(server.monthly_tx || 0) : parseFloat(server.net_tx || 0));
-            metaHtml += `<div class="card-meta" style="${sys.show_price !== 'true' && sys.show_expire !== 'true' ? 'margin-top:8px;' : ''}">流量: <span style="color:#10b981">↓</span> ${rx_val_str} | <span style="color:#3b82f6">↑</span> ${tx_val_str}</div>`;
+            const rxBytes = parseFloat(sys.auto_reset_traffic === 'true' ? (server.monthly_rx || 0) : (server.net_rx || 0)) || 0;
+            const txBytes = parseFloat(sys.auto_reset_traffic === 'true' ? (server.monthly_tx || 0) : (server.net_tx || 0)) || 0;
+            metaHtml += `<div class="card-meta" style="${sys.show_price !== 'true' && sys.show_expire !== 'true' ? 'margin-top:8px;' : ''}">流量: <span style="color:#10b981">↓</span> <span data-tk="c:${server.id}:rx" data-tk-kind="bytes" data-tk-mode="mono" data-tk-val="${rxBytes}">${rx_val_str}</span> | <span style="color:#3b82f6">↑</span> <span data-tk="c:${server.id}:tx" data-tk-kind="bytes" data-tk-mode="mono" data-tk-val="${txBytes}">${tx_val_str}</span></div>`;
             
             const diffSec = Math.round((now - server.last_updated) / 1000);
             let upTimeFormat = (server.uptime || '-').replace('days', '天').replace('day', '天');
-            metaHtml += `<div class="card-meta" style="margin-top:2px;">在线: ${upTimeFormat} | 更新: ${diffSec}s前</div>`;
+            metaHtml += `<div class="card-meta" style="margin-top:2px;">在线: ${upTimeFormat} | 更新: <span data-ago="${server.last_updated}">${diffSec}s前</span></div>`;
 
             let badgesHtml = '';
             if (sys.show_bw === 'true' && server.bandwidth) badgesHtml += `<span class="badge badge-bw">${server.bandwidth}</span>`;
@@ -2757,6 +2825,13 @@ rm -f /tmp/cf_install.sh
             const ramTotalStr = formatBytes((parseFloat(server.ram_total || 0) * 1048576).toString());
             const diskUsedStr = formatBytes((parseFloat(server.disk_used || 0) * 1048576).toString());
             const diskTotalStr = formatBytes((parseFloat(server.disk_total || 0) * 1048576).toString());
+            const ramUsedBytes = parseFloat(server.ram_used || 0) * 1048576;
+            const ramTotalBytes = parseFloat(server.ram_total || 0) * 1048576;
+            const diskUsedBytes = parseFloat(server.disk_used || 0) * 1048576;
+            const diskTotalBytes = parseFloat(server.disk_total || 0) * 1048576;
+            const speedInText = formatBytes(netInSpeedRaw) + '/s';
+            const speedOutText = formatBytes(netOutSpeedRaw) + '/s';
+            const tkp = `data-tk-kind="pct" data-tk-dec="1" data-tk-val="${cpu}"`;
 
             cardContentHtml += `
               <a href="/?id=${server.id}" class="vps-card" data-id="${server.id}" data-country="${cCode}">
@@ -2772,64 +2847,64 @@ rm -f /tmp/cf_install.sh
                 
                 <div class="card-right">
                   <div class="stat-group">
-                    <div class="stat-header"><span>CPU</span><span style="color: ${cpu > 80 ? '#ef4444' : 'inherit'};">${cpu}%</span></div>
-                    <div class="stat-bar-full"><div style="width:${cpu}%; background: ${cpu > 80 ? '#ef4444' : '#3b82f6'};"></div></div>
+                    <div class="stat-header"><span>CPU</span><span style="color: ${cpu > 80 ? '#ef4444' : 'inherit'};"><span data-tk="c:${server.id}:cpu" ${tkp}>${cpu}</span>%</span></div>
+                    <div class="stat-bar-full"><div data-tk-bar="c:${server.id}:cpu" ${tkp} style="width:${cpu}%; background: ${cpu > 80 ? '#ef4444' : '#3b82f6'};"></div></div>
                     <div class="stat-subtext" title="${server.cpu_info || '-'}">${server.cpu_info || '-'}</div>
                   </div>
                   
                   <div class="stat-group">
-                    <div class="stat-header"><span>内存</span><span style="color: ${ram > 80 ? '#ef4444' : 'inherit'};">${ram}%</span></div>
-                    <div class="stat-bar-full"><div style="width:${ram}%; background: ${ram > 80 ? '#ef4444' : '#10b981'};"></div></div>
-                    <div class="stat-subtext">${ramUsedStr} / ${ramTotalStr}</div>
+                    <div class="stat-header"><span>内存</span><span style="color: ${ram > 80 ? '#ef4444' : 'inherit'};"><span data-tk="c:${server.id}:ram" data-tk-kind="pct" data-tk-dec="1" data-tk-val="${ram}">${ram}</span>%</span></div>
+                    <div class="stat-bar-full"><div data-tk-bar="c:${server.id}:ram" data-tk-kind="pct" data-tk-val="${ram}" style="width:${ram}%; background: ${ram > 80 ? '#ef4444' : '#10b981'};"></div></div>
+                    <div class="stat-subtext"><span data-tk="c:${server.id}:ramused" data-tk-kind="bytes" data-tk-val="${ramUsedBytes}">${ramUsedStr}</span> / <span data-tk="c:${server.id}:ramtotal" data-tk-kind="bytes" data-tk-val="${ramTotalBytes}">${ramTotalStr}</span></div>
                   </div>
 
                   <div class="stat-group">
-                    <div class="stat-header"><span>存储</span><span style="color: ${disk > 80 ? '#ef4444' : 'inherit'};">${disk}%</span></div>
-                    <div class="stat-bar-full"><div style="width:${disk}%; background: ${disk > 80 ? '#ef4444' : '#10b981'};"></div></div>
-                    <div class="stat-subtext">${diskUsedStr} / ${diskTotalStr}</div>
+                    <div class="stat-header"><span>存储</span><span style="color: ${disk > 80 ? '#ef4444' : 'inherit'};"><span data-tk="c:${server.id}:disk" data-tk-kind="pct" data-tk-dec="1" data-tk-val="${disk}">${disk}</span>%</span></div>
+                    <div class="stat-bar-full"><div data-tk-bar="c:${server.id}:disk" data-tk-kind="pct" data-tk-val="${disk}" style="width:${disk}%; background: ${disk > 80 ? '#ef4444' : '#10b981'};"></div></div>
+                    <div class="stat-subtext"><span data-tk="c:${server.id}:diskused" data-tk-kind="bytes" data-tk-val="${diskUsedBytes}">${diskUsedStr}</span> / <span data-tk="c:${server.id}:disktotal" data-tk-kind="bytes" data-tk-val="${diskTotalBytes}">${diskTotalStr}</span></div>
                   </div>
                   
                   <div style="display: flex; justify-content: space-between; font-size: 11px; color: #888; margin-top: 2px;">
                     <div style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-right: 5px;" title="${server.os || '-'} | ${server.arch || '-'} | ${server.virt || '-'}">${server.os || '-'} | ${server.arch || '-'} | ${server.virt || '-'}</div>
-                    <div style="white-space: nowrap; flex-shrink: 0;">TCP/UDP: ${server.tcp_conn || '0'} / ${server.udp_conn || '0'}</div>
+                    <div style="white-space: nowrap; flex-shrink: 0;">TCP/UDP: <span data-tk="c:${server.id}:tcp" data-tk-kind="int" data-tk-val="${server.tcp_conn || '0'}">${server.tcp_conn || '0'}</span> / <span data-tk="c:${server.id}:udp" data-tk-kind="int" data-tk-val="${server.udp_conn || '0'}">${server.udp_conn || '0'}</span></div>
                   </div>
                   
                   <div style="display: flex; justify-content: space-between; font-size: 11px; color: #888; margin-top: 4px; white-space: nowrap; gap: 8px;">
-                    <div style="overflow: hidden; text-overflow: ellipsis;"><span style="color:#10b981">↓</span> <span class="speed-anim" data-id="c-in-${server.id}" data-val="${netInSpeedRaw}">0 B/s</span></div>
-                    <div style="overflow: hidden; text-overflow: ellipsis;"><span style="color:#3b82f6">↑</span> <span class="speed-anim" data-id="c-out-${server.id}" data-val="${netOutSpeedRaw}">0 B/s</span></div>
+                    <div style="overflow: hidden; text-overflow: ellipsis;"><span style="color:#10b981">↓</span> <span data-tk="c:${server.id}:nin" data-tk-kind="bps" data-tk-val="${netInSpeedRaw}">${speedInText}</span></div>
+                    <div style="overflow: hidden; text-overflow: ellipsis;"><span style="color:#3b82f6">↑</span> <span data-tk="c:${server.id}:nout" data-tk-kind="bps" data-tk-val="${netOutSpeedRaw}">${speedOutText}</span></div>
                   </div>
                 </div>
               </a>
             `;
 
             tableBodyHtml += `
-              <tr onclick="window.location.href='/?id=${server.id}'" style="cursor:pointer;" data-country="${cCode}">
+              <tr onclick="window.location.href='/?id=${server.id}'" style="cursor:pointer;" data-id="${server.id}" data-country="${cCode}">
                 <td style="text-align:center;"><div class="status-dot" style="background:${statusColor}; display:inline-block; margin:0;"></div></td>
                 <td><b>${server.name}</b></td>
                 <td>${flagHtml}</td>
                 <td><span class="os-text">${server.os || '-'} / ${server.arch || '-'} / ${server.virt || '-'}</span></td>
                 <td style="min-width:100px;">
                   <div style="display:flex; align-items:center; gap:8px;">
-                    <div class="stat-bar" style="width:50px; margin:0;"><div style="width:${cpu}%; background:#3b82f6;"></div></div>
-                    <span>${cpu}%</span>
+                    <div class="stat-bar" style="width:50px; margin:0;"><div data-tk-bar="c:${server.id}:cpu" ${tkp} style="width:${cpu}%; background:#3b82f6;"></div></div>
+                    <span><span data-tk="c:${server.id}:cpu" ${tkp}>${cpu}</span>%</span>
                   </div>
                 </td>
                 <td style="min-width:100px;">
                   <div style="display:flex; align-items:center; gap:8px;">
-                    <div class="stat-bar" style="width:50px; margin:0;"><div style="width:${ram}%; background:#10b981;"></div></div>
-                    <span>${ram}%</span>
+                    <div class="stat-bar" style="width:50px; margin:0;"><div data-tk-bar="c:${server.id}:ram" data-tk-kind="pct" data-tk-val="${ram}" style="width:${ram}%; background:#10b981;"></div></div>
+                    <span><span data-tk="c:${server.id}:ram" data-tk-kind="pct" data-tk-dec="1" data-tk-val="${ram}">${ram}</span>%</span>
                   </div>
                 </td>
                 <td style="min-width:100px;">
                   <div style="display:flex; align-items:center; gap:8px;">
-                    <div class="stat-bar" style="width:50px; margin:0;"><div style="width:${disk}%; background:#10b981;"></div></div>
-                    <span>${disk}%</span>
+                    <div class="stat-bar" style="width:50px; margin:0;"><div data-tk-bar="c:${server.id}:disk" data-tk-kind="pct" data-tk-val="${disk}" style="width:${disk}%; background:#10b981;"></div></div>
+                    <span><span data-tk="c:${server.id}:disk" data-tk-kind="pct" data-tk-dec="1" data-tk-val="${disk}">${disk}</span>%</span>
                   </div>
                 </td>
-                <td style="color:#64748b; font-size:12px; white-space: nowrap;">${rx_val_str} | ${tx_val_str}</td>
-                <td style="white-space: nowrap;"><span class="speed-anim" data-id="t-in-${server.id}" data-val="${netInSpeedRaw}">0 B/s</span></td>
-                <td style="white-space: nowrap;"><span class="speed-anim" data-id="t-out-${server.id}" data-val="${netOutSpeedRaw}">0 B/s</span></td>
-                <td style="color:#64748b; font-size:12px; white-space: nowrap;">${Math.round((now - server.last_updated)/1000)} 秒前</td>
+                <td style="color:#64748b; font-size:12px; white-space: nowrap;"><span data-tk="c:${server.id}:rx" data-tk-kind="bytes" data-tk-mode="mono" data-tk-val="${rxBytes}">${rx_val_str}</span> | <span data-tk="c:${server.id}:tx" data-tk-kind="bytes" data-tk-mode="mono" data-tk-val="${txBytes}">${tx_val_str}</span></td>
+                <td style="white-space: nowrap;"><span data-tk="c:${server.id}:nin" data-tk-kind="bps" data-tk-val="${netInSpeedRaw}">${speedInText}</span></td>
+                <td style="white-space: nowrap;"><span data-tk="c:${server.id}:nout" data-tk-kind="bps" data-tk-val="${netOutSpeedRaw}">${speedOutText}</span></td>
+                <td style="color:#64748b; font-size:12px; white-space: nowrap;"><span data-ago="${server.last_updated}">${Math.round((now - server.last_updated)/1000)} 秒前</span></td>
               </tr>
             `;
           }
@@ -2847,7 +2922,7 @@ rm -f /tmp/cf_install.sh
         <script id="map-data" type="application/json">${JSON.stringify(countryStats)}</script>
         ${sys.custom_head || ''}
         <style>
-          body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background-color: #f4f5f7; color: #333; margin: 0; padding: 20px; }
+          body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background-color: #f4f5f7; color: #333; margin: 0; padding: 20px; font-variant-numeric: tabular-nums; }
           .container { max-width: 1200px; margin: 0 auto; }
           
           .group-header { font-size: 18px; font-weight: 600; color: #444; margin: 25px 0 15px 5px; border-left: 4px solid #3b82f6; padding-left: 10px; }
@@ -2889,6 +2964,7 @@ rm -f /tmp/cf_install.sh
         </style>
       </head>
       <body class="${sys.theme || 'theme1'}">
+        <script>window.__srvNow = ${now}; window.__pageAt = Date.now(); window.__NUM_ANIM__ = ${sys.num_anim !== 'false'};</script>
         <div class="container" id="app-container">
           
           <div class="header" style="flex-wrap: wrap; gap: 15px;">
@@ -2919,31 +2995,31 @@ rm -f /tmp/cf_install.sh
             <div class="stats-row top-row">
               <div class="g-item">
                 <div class="g-label">本机服务器总数</div>
-                <div class="g-val">${visibleServersCount} ${rankHtmlServer}</div>
-                <div class="g-sub">在线 <span style="color:#10b981">${globalOnline}</span> | 离线 <span style="color:#ef4444">${globalOffline}</span></div>
+                <div class="g-val"><span data-tk="g:servers" data-tk-kind="int" data-tk-val="${visibleServersCount}">${visibleServersCount}</span> ${rankHtmlServer}</div>
+                <div class="g-sub">在线 <span style="color:#10b981"><span data-tk="g:online" data-tk-kind="int" data-tk-val="${globalOnline}">${globalOnline}</span></span> | 离线 <span style="color:#ef4444"><span data-tk="g:offline" data-tk-kind="int" data-tk-val="${globalOffline}">${globalOffline}</span></span></div>
               </div>
               
               <div class="g-item" style="border-left: 3px solid #f59e0b; padding-left:15px; border-radius: 0;">
                 <div class="g-label">🌐 全网节点汇总 (Gossip)</div>
-                <div class="g-val"><span id="ajax-global-servers">0</span> 台 <button class="toggle-btn" style="display:inline-flex; font-size:12px; padding:2px 8px; margin-left:5px; vertical-align:middle;" onclick="openRankModal()">🏆 排名详情</button></div>
-                <div class="g-sub">全网总资产: <span id="ajax-global-assets">0.00</span> ${sys.asset_currency || '元'}</div>
+                <div class="g-val"><span id="ajax-global-servers" data-tk="g:gservers" data-tk-kind="int" data-tk-val="0">0</span> 台 <button class="toggle-btn" style="display:inline-flex; font-size:12px; padding:2px 8px; margin-left:5px; vertical-align:middle;" onclick="openRankModal()">🏆 排名详情</button></div>
+                <div class="g-sub">全网总资产: <span id="ajax-global-assets" data-tk="g:gassets" data-tk-kind="money" data-tk-dec="2" data-tk-val="0">0.00</span> ${sys.asset_currency || '元'}</div>
               </div>
 
               <div class="g-item">
                 <div class="g-label">本机可见数字资产 (${sys.asset_currency || '元'})</div>
-                <div class="g-val">${visibleAsset.toFixed(2)} <span style="font-size:16px;color:#888;">总</span> | ${visibleRemAsset.toFixed(2)} <span style="font-size:16px;color:#888;">余</span> ${rankHtmlAsset}</div>
+                <div class="g-val"><span data-tk="g:asset" data-tk-kind="money" data-tk-dec="2" data-tk-val="${visibleAsset}">${visibleAsset.toFixed(2)}</span> <span style="font-size:16px;color:#888;">总</span> | <span data-tk="g:remasset" data-tk-kind="money" data-tk-dec="2" data-tk-val="${visibleRemAsset}">${visibleRemAsset.toFixed(2)}</span> <span style="font-size:16px;color:#888;">余</span> ${rankHtmlAsset}</div>
               </div>
             </div>
             
             <div class="stats-row bottom-row">
               <div class="g-item">
                 <div class="g-label">实时网速 (入 | 出)</div>
-                <div class="g-val"><span style="color:#10b981">↓</span> <span class="speed-anim" data-id="g-in" data-val="${globalSpeedIn}">0 B/s</span> | <span style="color:#3b82f6">↑</span> <span class="speed-anim" data-id="g-out" data-val="${globalSpeedOut}">0 B/s</span></div>
+                <div class="g-val"><span style="color:#10b981">↓</span> <span data-tk="g:nin" data-tk-kind="bps" data-tk-val="${globalSpeedIn}">${formatBytes(globalSpeedIn)}/s</span> | <span style="color:#3b82f6">↑</span> <span data-tk="g:nout" data-tk-kind="bps" data-tk-val="${globalSpeedOut}">${formatBytes(globalSpeedOut)}/s</span></div>
               </div>
 
               <div class="g-item">
                 <div class="g-label">本机流量 (入 | 出) ${sys.auto_reset_traffic === 'true' ? '<span style="font-size:10px; color:#c2410c;">(按期)</span>' : ''}</div>
-                <div class="g-val">${formatBytes(globalNetRx)} | ${formatBytes(globalNetTx)}</div>
+                <div class="g-val"><span data-tk="g:rx" data-tk-kind="bytes" data-tk-mode="mono" data-tk-val="${globalNetRx}">${formatBytes(globalNetRx)}</span> | <span data-tk="g:tx" data-tk-kind="bytes" data-tk-mode="mono" data-tk-val="${globalNetTx}">${formatBytes(globalNetTx)}</span></div>
               </div>
             </div>
           </div>
@@ -3013,40 +3089,38 @@ rm -f /tmp/cf_install.sh
         </div>
 
         <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+        <script>${NUM_TICKER_JS}</script>
+        <script>${DOM_PATCH_JS}</script>
         
         <script>
-          const formatBytesJs = (bytes) => {
-            const b = parseInt(bytes);
-            if (isNaN(b) || b === 0) return '0 B';
-            const k = 1024;
-            const sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
-            const i = Math.floor(Math.log(b) / Math.log(k));
-            return parseFloat((b / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
-          };
-
-          window.speedCache = {};
-          function animateBytes(el, start, end, duration) {
-              let startTimestamp = null;
-              const step = (timestamp) => {
-                  if (!startTimestamp) startTimestamp = timestamp;
-                  const progress = Math.min((timestamp - startTimestamp) / duration, 1);
-                  const easeProgress = 1 - Math.pow(1 - progress, 3);
-                  const currentBytes = start + (end - start) * easeProgress;
-                  el.innerText = formatBytesJs(currentBytes) + '/s';
-                  if (progress < 1) window.requestAnimationFrame(step);
-              };
-              window.requestAnimationFrame(step);
+          // ===== 大盘局部更新：按 data-id 复用节点，避免整块重建打断数字动画 =====
+          function patchContainer(id, next) {
+            if (window.DomPatch) { window.DomPatch.patchContainer(id, next); return; }
+            // 兜底：补丁脚本加载失败时退回整块替换，功能不受影响。
+            const cur = document.getElementById(id);
+            if (cur && next) cur.innerHTML = next.innerHTML;
+          }
+          function setTkTarget(key, value) {
+            const el = document.querySelector('[data-tk="' + key + '"], [data-tk-bar="' + key + '"]');
+            if (el) el.setAttribute('data-tk-val', String(value));
           }
 
-          function applySpeedAnimations() {
-              document.querySelectorAll('.speed-anim').forEach(el => {
-                  const id = el.dataset.id;
-                  const newVal = parseFloat(el.dataset.val) || 0;
-                  const oldVal = window.speedCache[id] !== undefined ? window.speedCache[id] : 0;
-                  window.speedCache[id] = newVal;
-                  if (oldVal !== newVal) { animateBytes(el, oldVal, newVal, 1200); } 
-                  else { el.innerText = formatBytesJs(newVal) + '/s'; }
-              });
+          // “更新: X 秒前”本地计时，不额外发请求。
+          function updateAgo() {
+            // 用服务端时间校正本机时钟偏差，避免客户端时间不准导致“更新”跳错。
+            const skew = (window.__srvNow && window.__pageAt) ? (window.__srvNow - window.__pageAt) : 0;
+            const now = Date.now() + skew;
+            document.querySelectorAll('[data-ago]').forEach(el => {
+              const ts = parseInt(el.getAttribute('data-ago'), 10);
+              if (!ts) return;
+              const sec = Math.max(0, Math.round((now - ts) / 1000));
+              let text;
+              if (sec < 60) text = sec + ' 秒前';
+              else if (sec < 3600) text = Math.floor(sec / 60) + ' 分钟前';
+              else if (sec < 86400) text = Math.floor(sec / 3600) + ' 小时前';
+              else text = Math.floor(sec / 86400) + ' 天前';
+              if (el.textContent !== text) el.textContent = text;
+            });
           }
 
           window.latestRankList = [];
@@ -3093,10 +3167,9 @@ rm -f /tmp/cf_install.sh
                   window.currentGlobalServers = data.global_servers || '0';
                   window.currentGlobalAssets = parseFloat(data.global_assets || 0).toFixed(2);
                   
-                  const elGs = document.getElementById('ajax-global-servers');
-                  if (elGs) elGs.innerText = window.currentGlobalServers;
-                  const elGa = document.getElementById('ajax-global-assets');
-                  if (elGa) elGa.innerText = window.currentGlobalAssets;
+                  setTkTarget('g:gservers', window.currentGlobalServers);
+                  setTkTarget('g:gassets', window.currentGlobalAssets);
+                  if (window.NumTicker) window.NumTicker.sync(document);
                   
                   const mGs = document.getElementById('modal-global-servers');
                   if (mGs) mGs.innerText = window.currentGlobalServers;
@@ -3216,7 +3289,10 @@ rm -f /tmp/cf_install.sh
 
           document.addEventListener('DOMContentLoaded', () => {
              const savedView = localStorage.getItem('monitor_preferred_view') || 'card';
-             switchView(savedView); applyFilter(); applySpeedAnimations();
+             switchView(savedView); applyFilter();
+             if (window.NumTicker) window.NumTicker.sync(document);
+             updateAgo();
+             setInterval(updateAgo, 1000);
           });
 
           setInterval(async () => {
@@ -3228,18 +3304,20 @@ rm -f /tmp/cf_install.sh
               const parser = new DOMParser();
               const newDoc = parser.parseFromString(htmlText, 'text/html');
               
-              document.getElementById('ajax-stats').innerHTML = newDoc.getElementById('ajax-stats').innerHTML;
-              document.getElementById('ajax-cards').innerHTML = newDoc.getElementById('ajax-cards').innerHTML;
-              document.getElementById('ajax-table').innerHTML = newDoc.getElementById('ajax-table').innerHTML;
-              document.getElementById('ajax-filters').innerHTML = newDoc.getElementById('ajax-filters').innerHTML;
-              document.getElementById('map-data').textContent = newDoc.getElementById('map-data').textContent;
+              patchContainer('ajax-stats', newDoc.getElementById('ajax-stats'));
+              patchContainer('ajax-cards', newDoc.getElementById('ajax-cards'));
+              patchContainer('ajax-table', newDoc.getElementById('ajax-table'));
+              patchContainer('ajax-filters', newDoc.getElementById('ajax-filters'));
+              const mapNew = newDoc.getElementById('map-data');
+              if (mapNew) document.getElementById('map-data').textContent = mapNew.textContent;
               
               if (currentServerRank) { const elS = document.getElementById('ajax-rank-server'); if (elS) elS.innerHTML = currentServerRank; }
               if (currentAssetRank) { const elA = document.getElementById('ajax-rank-asset'); if (elA) elA.innerHTML = currentAssetRank; }
-              const elGs = document.getElementById('ajax-global-servers'); if (elGs) elGs.innerText = window.currentGlobalServers;
-              const elGa = document.getElementById('ajax-global-assets'); if (elGa) elGa.innerText = window.currentGlobalAssets;
+              setTkTarget('g:gservers', window.currentGlobalServers);
+              setTkTarget('g:gassets', window.currentGlobalAssets);
 
-              drawMarkers(); applyFilter(); applySpeedAnimations();
+              if (window.NumTicker) window.NumTicker.sync(document);
+              drawMarkers(); applyFilter(); updateAgo();
             } catch (e) {}
           }, 4000);
         </script>
@@ -3271,5 +3349,20 @@ rm -f /tmp/cf_install.sh
     }
 
     return new Response('Not Found', { status: 404 });
+}
+
+export default {
+  async fetch(request, env, ctx) {
+    try {
+      return await handleRequest(request, env, ctx);
+    } catch (e) {
+      // 把未捕获异常变成可读的 500 + Cloudflare 日志，避免只看到 1101。
+      const detail = String((e && e.message) || e || 'unknown').slice(0, 200);
+      console.error('Unhandled worker error:', e && (e.stack || e));
+      return new Response('Worker Error: ' + detail, {
+        status: 500,
+        headers: { 'Content-Type': 'text/plain;charset=UTF-8', 'Cache-Control': 'no-store' },
+      });
+    }
   }
 };
