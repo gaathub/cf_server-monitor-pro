@@ -1,4 +1,4 @@
-name = "star-cfmonitor"
+name = "cf-server-monitor-pro1"
 main = "src/index.js"
 compatibility_date = "2026-06-05"
 
