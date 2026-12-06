@@ -70,3 +70,11 @@ Windows 本机浏览器验证使用 Playwright + Edge；设置 PLAYWRIGHT_CHANNE
 已通过 skill-installer 安装 nextlevelbuilder/ui-ux-pro-max-skill 的 ui-ux-pro-max，复用本机 frontend-design，并新增 ui-review-workflow 协调技能。本机全局 AGENTS.md 已声明 UI 请求默认使用该流程。技能在下一回合可被发现，本次已直接读取和使用。
 
 工作流要求先检查真实项目，自主制定方案，在已有直接修改授权时实施，进行三尺寸 Playwright 与截图验证。GitHub star 仅作为选择参考，不自动批量安装仓库，也不创建未经请求的周期任务。个人技能配置保存在本机 Codex 目录，不随项目代码上传。
+
+## Cloudflare 安装修复复验（2026-12-07）
+
+- 失败发生在依赖安装阶段：Cloudflare 使用 pnpm 9.10.0，原工作区文件只声明 allowBuilds，没有 packages，报错“packages field missing or empty”。此前本机 pnpm 11.25.0 的打包验证遗漏了这个版本差异。
+- 使用 pnpm 9.10.0 在修改前复现同样错误；修复时为单包项目补齐根目录 packages 声明，并在 package.json 固定 packageManager 为 pnpm@9.10.0。
+- 从 Git 导出全新目录，只覆盖本次配置修复，不复制已有 node_modules；使用 pnpm 9.10.0 和本机 Node 24.22.3 执行 install --frozen-lockfile，79 个依赖安装成功，esbuild 与 workerd 安装脚本均成功，锁文件内容保持不变。
+- 在该全新目录重新完成 52 项单元测试、10 个源码语法检查、15 项 Playwright 场景和生产 wrangler.toml 的 dry-run 构建；全部通过。浏览器测试独立启动新预览服务，没有复用旧预览进程。
+- 本次只调整包管理器配置与验证记录，没有修改业务代码、依赖版本或线上资源绑定。Windows 本机验证不能替代 Cloudflare Linux 环境；实际云端结果以新提交的 Workers Builds 检查回执为准。

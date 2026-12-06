@@ -2,6 +2,7 @@
   "name": "cf-server-monitor-pro",
   "version": "2.0.0",
   "private": true,
+  "packageManager": "pnpm@9.10.0",
   "type": "module",
   "description": "Cloudflare Workers server monitor with K-UI dynamic frequency and Linux web terminal",
   "scripts": {
