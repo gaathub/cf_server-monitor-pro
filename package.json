@@ -5,9 +5,17 @@
   "type": "module",
   "description": "Cloudflare Workers server monitor with K-UI dynamic frequency and Linux web terminal",
   "scripts": {
-    "check": "node --check src/index.js && node --check src/presence.js && node --check src/terminal.js && node --check src/terminal-page.js && node --check src/terminal-client.js && node --check src/frequency.js && node --check src/terminal-auth.js && node --check src/num-ticker.js && node --check src/dom-patch.js",
+    "check": "node --check src/index.js && node --check src/presence.js && node --check src/terminal.js && node --check src/terminal-page.js && node --check src/terminal-client.js && node --check src/frequency.js && node --check src/terminal-auth.js && node --check src/num-ticker.js && node --check src/dom-patch.js && node --check src/ui.js",
     "test": "node --test test/*.test.js",
     "dev": "wrangler dev",
-    "deploy": "wrangler deploy"
+    "deploy": "wrangler deploy",
+    "build": "wrangler deploy --dry-run --outdir dist",
+    "preview": "wrangler dev --local --config wrangler.preview.toml --ip 127.0.0.1 --port 8787",
+    "preview:seed": "node scripts/seed-preview.mjs",
+    "test:ui": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.2",
+    "wrangler": "^4.171.0"
   }
 }

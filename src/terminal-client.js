@@ -60,6 +60,53 @@ export const TERMINAL_CLIENT_JS = String.raw`
     toast._t = setTimeout(function () { el.classList.remove('show'); }, 2200);
   }
 
+  // 从 xterm 的已解析缓冲区提取纯文本；软换行不应截断长命令。
+  function outputSnapshot() {
+    if (!term || !term.buffer) return '';
+    var buffer = term.buffer.active;
+    var lines = [];
+    for (var i = 0; i < buffer.length; i++) {
+      var line = buffer.getLine(i);
+      if (!line) continue;
+      var next = buffer.getLine(i + 1);
+      var text = line.translateToString(!(next && next.isWrapped));
+      if (line.isWrapped && lines.length) lines[lines.length - 1] += text;
+      else lines.push(text);
+    }
+    return lines.join('\n').replace(/\n+$/, '');
+  }
+
+  function showOutput() {
+    $('output-text').value = outputSnapshot();
+    $('output-status').textContent = $('output-text').value ? '长按文字选择需要的部分，再点“复制选区”。' : '当前没有输出；终端产生内容后可点击“刷新输出”。';
+    $('output-modal').classList.remove('hidden');
+    $('output-text').focus();
+  }
+
+  function copyOutput(selectedOnly) {
+    var field = $('output-text');
+    var text = selectedOnly ? field.value.slice(field.selectionStart, field.selectionEnd) : field.value;
+    if (!text) {
+      $('output-status').textContent = selectedOnly ? '请先长按或拖动选择文字，也可以直接复制全部。' : '当前没有可复制的输出。';
+      return Promise.resolve(false);
+    }
+    // Clipboard API 被浏览器拒绝时保留原文和选区，支持系统原生复制菜单。
+    function fallback() {
+      var start = selectedOnly ? field.selectionStart : 0;
+      var end = selectedOnly ? field.selectionEnd : field.value.length;
+      field.focus(); field.setSelectionRange(start, end);
+      var copied = false;
+      try { copied = document.execCommand('copy'); } catch (e) {}
+      $('output-status').textContent = copied ? '已复制到剪贴板。' : '浏览器未允许自动复制；文字已选中，请长按后选择系统“复制”。';
+      return copied;
+    }
+    if (!navigator.clipboard || !navigator.clipboard.writeText) return Promise.resolve(fallback());
+    return navigator.clipboard.writeText(text).then(function () {
+      $('output-status').textContent = '已复制到剪贴板。';
+      return true;
+    }, fallback);
+  }
+
   function setStatus(kind, text) {
     var dot = $('dot');
     if (dot) dot.className = 'dot ' + (kind || '');
@@ -747,6 +794,14 @@ export const TERMINAL_CLIENT_JS = String.raw`
       clearReconnectSchedule();
       if (sessionId) reattach(); else startSession();
     });
+    $('btn-copy-output').addEventListener('click', showOutput);
+    $('btn-output-refresh').addEventListener('click', showOutput);
+    $('btn-output-all').addEventListener('click', function () { copyOutput(false); });
+    $('btn-output-selection').addEventListener('click', function () { copyOutput(true); });
+    $('btn-output-close').addEventListener('click', function () {
+      $('output-modal').classList.add('hidden');
+      $('btn-copy-output').focus();
+    });
     $('btn-banner-retry').addEventListener('click', function () {
       clearReconnectSchedule();
       if (sessionId) reattach(); else startSession();
@@ -828,6 +883,7 @@ export const TERMINAL_CLIENT_JS = String.raw`
     });
 
     document.addEventListener('keydown', function (e) {
+      if (!$('output-modal').classList.contains('hidden')) return;
       if (e.key === 'Control') {
         if (ctrlArmed) {
           ctrlArmed = false;
@@ -860,6 +916,15 @@ export const TERMINAL_CLIENT_JS = String.raw`
     });
 
     window.addEventListener('resize', debounceFit);
+    if (window.visualViewport) {
+      // 手机软键盘打开后让输入栏留在可见区域，并重新计算终端行列数。
+      var resizeViewport = function () {
+        $('app').style.height = window.visualViewport.height + 'px';
+        debounceFit();
+      };
+      window.visualViewport.addEventListener('resize', resizeViewport);
+      resizeViewport();
+    }
     if (window.ResizeObserver) new ResizeObserver(debounceFit).observe($('term'));
 
     document.addEventListener('visibilitychange', function () {
@@ -915,7 +980,7 @@ export const TERMINAL_CLIENT_JS = String.raw`
       fontFamily: '"JetBrains Mono", Consolas, "Courier New", monospace',
       allowProposedApi: true,
       theme: {
-        background: '#0b1220', foreground: '#e5edf9', cursor: '#38bdf8',
+        background: '#101b2b', foreground: '#e2eaf5', cursor: '#91b8ff',
         selectionBackground: 'rgba(56,189,248,.35)',
         black: '#0f172a', red: '#f87171', green: '#34d399', yellow: '#fbbf24',
         blue: '#60a5fa', magenta: '#c084fc', cyan: '#22d3ee', white: '#e2e8f0',
@@ -950,7 +1015,8 @@ export const TERMINAL_CLIENT_JS = String.raw`
       if (e.type !== 'keydown') return true;
       if (e.ctrlKey && e.shiftKey && e.code === 'KeyC') {
         var sel = term.getSelection();
-        if (sel) navigator.clipboard.writeText(sel).catch(function () {});
+        showOutput();
+        if (sel) { $('output-text').value = sel; copyOutput(false); }
         return false;
       }
       if (e.ctrlKey && e.shiftKey && e.code === 'KeyV') {

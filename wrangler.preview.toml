@@ -1,0 +1,28 @@
+# 仅供本地 UI 审查；独立本地数据，不连接线上 D1。
+name = "cf-monitor-ui-preview"
+main = "src/index.js"
+compatibility_date = "2026-06-05"
+[vars]
+API_SECRET = "local-ui-preview"
+ADMIN_USER = "admin"
+ADMIN_PASS = "local-ui-preview"
+[[d1_databases]]
+binding = "DB"
+database_name = "ui-preview"
+database_id = "00000000-0000-0000-0000-000000000001"
+[[durable_objects.bindings]]
+name = "PRESENCE"
+class_name = "PresenceHub"
+[[durable_objects.bindings]]
+name = "AGENT_HUB"
+class_name = "AgentHub"
+[[durable_objects.bindings]]
+name = "TERMINAL"
+class_name = "TerminalRoom"
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["PresenceHub", "AgentHub", "TerminalRoom"]
+[[rules]]
+type = "Data"
+globs = ["**/*.tar.gz"]
+fallthrough = true

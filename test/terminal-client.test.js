@@ -10,14 +10,15 @@ function harness(fetchImpl = async () => ({ ok: true, status: 200, json: async (
   let now = 100000;
   const element = (id) => {
     if (!elements.has(id)) elements.set(id, {
-      value: '', textContent: '', style: {}, focus() {},
+      value: '', textContent: '', style: {}, selectionStart: 0, selectionEnd: 0, focus() {},
+      setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end; },
       classList: { add() {}, remove() {}, toggle() {} },
     });
     return elements.get(id);
   };
   const term = { cols: 80, rows: 24, resets: 0, writes: [], reset() { this.resets++; }, write(data) { this.writes.push(data); } };
   const context = vm.createContext({
-    window: {}, document: { readyState: 'loading', getElementById: element, addEventListener() {} },
+    window: {}, navigator: {}, document: { readyState: 'loading', getElementById: element, addEventListener() {} },
     location: { href: 'https://test/terminal' }, URL, TextEncoder, Uint8Array, DataView, AbortController,
     Date: class extends Date { static now() { return now; } },
     localStorage: { getItem() { return null; }, setItem() {} },
@@ -32,7 +33,7 @@ function harness(fetchImpl = async () => ({ ok: true, status: 200, json: async (
       close() { this.readyState = 3; if (this.onclose) this.onclose(); }
     },
   });
-  const exports = 'globalThis.api = { handleControl, handleFrame, attachSocket, assignSession, sendBinary, doSend, reattach, startSession, sendMultiline,'
+  const exports = 'globalThis.api = { handleControl, handleFrame, attachSocket, assignSession, sendBinary, doSend, reattach, startSession, sendMultiline, outputSnapshot, copyOutput, showOutput,'
     + 'setup: function(t) { term = t; }, stop: function() { intentionalClose = true; },'
     + 'state: function() { return { sessionId, lastAck, terminalReady, connecting, intentionalClose, reconnectTimer, reconnectCountdownTimer, reconnectReason }; } };';
   vm.runInContext(TERMINAL_CLIENT_JS.replace("  if (document.readyState === 'loading')", exports + "\n  if (document.readyState === 'loading')"), context);
@@ -50,8 +51,44 @@ function harness(fetchImpl = async () => ({ ok: true, status: 200, json: async (
     entry[1].fn();
   };
   const open = () => { const ws = sockets.at(-1); ws.readyState = 1; ws.onopen(); return ws; };
-  return { api, term, element, timers, sockets, fire, fireInterval, open, advance(ms) { now += ms; } };
+  return { api, term, element, timers, sockets, fire, fireInterval, open, context, advance(ms) { now += ms; } };
 }
+
+test('输出快照拼接软换行并保留缩进、中文和命令中的空格', () => {
+  const h = harness();
+  const rows = [['$ echo 中文 ', false], ['完整命令', true], ['  缩进内容  ', false], ['', false]];
+  h.term.buffer = { active: { length: rows.length, getLine(i) {
+    const row = rows[i];
+    return row && { isWrapped: row[1], translateToString(trim) { return trim ? row[0].trimEnd() : row[0]; } };
+  } } };
+  assert.equal(h.api.outputSnapshot(), '$ echo 中文 完整命令\n  缩进内容');
+});
+
+test('复制选区只写入所选文字，空选区不误复制全部', async () => {
+  const h = harness();
+  const copied = [];
+  h.context.navigator.clipboard = { async writeText(text) { copied.push(text); } };
+  const field = h.element('output-text');
+  field.value = '第一行\n第二行';
+  field.setSelectionRange(4, 7);
+  assert.equal(await h.api.copyOutput(true), true);
+  assert.deepEqual(copied, ['第二行']);
+  field.setSelectionRange(0, 0);
+  assert.equal(await h.api.copyOutput(true), false);
+  assert.equal(copied.length, 1);
+});
+
+test('剪贴板权限被拒绝时保留全文选区并明确提示原生复制', async () => {
+  const h = harness();
+  h.context.navigator.clipboard = { async writeText() { throw new Error('denied'); } };
+  h.context.document.execCommand = () => false;
+  const field = h.element('output-text');
+  field.value = '$ uname -a\nLinux';
+  assert.equal(await h.api.copyOutput(false), false);
+  assert.equal(field.selectionStart, 0);
+  assert.equal(field.selectionEnd, field.value.length);
+  assert.match(h.element('output-status').textContent, /长按后选择系统/);
+});
 
 const settle = () => new Promise(setImmediate);
 function frame(seq) { const data = new ArrayBuffer(5); new DataView(data).setUint32(0, seq); return data; }

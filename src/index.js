@@ -1,3 +1,4 @@
+import { UI_STYLES, UI_CLIENT_JS, navigationHtml, escapeHtml } from './ui.js';
 import {
   normalizePolicy,
   intervalForUpdate,
@@ -663,57 +664,8 @@ async function handleRequest(request, env, ctx) {
     let themeOverrides = currentThemeObj.css || '';
     if (currentThemeObj.has_custom_css || currentThemeObj.id === 'theme6') themeOverrides += `\n${sys.custom_css || ''}`;
 
-    const themeStyles = `
-      .ping-box { font-size:11px; margin-top:10px; display:flex; gap:10px; padding: 6px 8px; border-radius: 4px; flex-wrap:wrap; background: rgba(150,150,150,0.1); border: 1px solid rgba(150,150,150,0.2); }
-      .chart-full { grid-column: 1 / -1; }
-      .chart-full canvas { max-height: 250px !important; }
-
-      ${sys.custom_bg ? `
-        body { background: url('${sys.custom_bg}') no-repeat center center fixed !important; background-size: cover !important; }
-        .vps-card, .global-stats, .header-card, .chart-card, .custom-table, .filter-tag, .view-controls { background: rgba(255, 255, 255, 0.4) !important; backdrop-filter: blur(12px) !important; -webkit-backdrop-filter: blur(12px) !important; border: 1px solid rgba(255, 255, 255, 0.6) !important; box-shadow: 0 8px 32px 0 rgba(0, 0, 0, 0.1) !important; color: #111 !important; }
-        .vps-card:hover { background: rgba(255, 255, 255, 0.6) !important; transform: translateY(-3px); }
-        .group-header { color: #fff !important; text-shadow: 0 2px 5px rgba(0,0,0,0.6) !important; border-left-color: #fff !important; }
-        .stat-val, .g-val, .card-title { color: #000 !important; font-weight: 800 !important; }
-        .stat-label, .g-label, .g-sub, .card-meta { color: #333 !important; font-weight: 600 !important; }
-        .stat-bar, .stat-bar-full { background: rgba(0,0,0,0.1) !important; }
-      ` : ''}
-
-      .view-controls { display: flex; gap: 8px; background: rgba(0,0,0,0.05); padding: 4px; border-radius: 8px; }
-      .toggle-btn { display: flex; align-items: center; gap: 6px; padding: 6px 14px; border: none; background: transparent; cursor: pointer; border-radius: 6px; font-size: 13px; font-weight: 600; color: #64748b; transition: all 0.2s; }
-      .toggle-btn:hover { color: #0f172a; }
-      .toggle-btn.active { background: white; color: #3b82f6; box-shadow: 0 1px 3px rgba(0,0,0,0.1); }
-      .custom-table { width: 100%; border-collapse: collapse; text-align: left; font-size: 13px; background: white; border-radius: 12px; overflow: hidden; box-shadow: 0 2px 8px rgba(0,0,0,0.04); }
-      .custom-table th { background: #f8fafc; padding: 14px 16px; color: #64748b; font-weight: 600; border-bottom: 1px solid #e2e8f0; white-space: nowrap; }
-      .custom-table td { padding: 12px 16px; border-bottom: 1px solid #f1f5f9; vertical-align: middle; }
-      .custom-table tr:hover { background: #f8fafc; }
-      .os-text { color: #64748b; font-size: 12px; }
-      .table-responsive { width: 100%; overflow-x: auto; }
-      .filter-bar { display: flex; gap: 10px; margin-bottom: 20px; flex-wrap: wrap; }
-      .filter-tag { display: inline-flex; align-items: center; gap: 5px; background: white; padding: 4px 12px; border-radius: 20px; font-size: 12px; font-weight: 600; color: #475569; box-shadow: 0 1px 3px rgba(0,0,0,0.05); border: 1px solid transparent; cursor:pointer; transition: all 0.2s;}
-      .filter-tag:hover { background: #f1f5f9; }
-      .filter-tag.active { background: #3b82f6; color: white; border-color: #3b82f6; }
-      #map-container { width: 100%; height: 500px; border-radius: 12px; box-shadow: 0 2px 8px rgba(0,0,0,0.04); overflow: hidden; border: 1px solid #e5e7eb; background-color: #b1c2d4; background-image: linear-gradient(rgba(255,255,255,0.2) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.2) 1px, transparent 1px); background-size: 20px 20px; z-index: 1; }
-      .custom-map-badge div { background-color: #10b981; color: white; border-radius: 50%; width: 22px; height: 22px; display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: bold; border: 2px solid white; box-shadow: 0 2px 6px rgba(0,0,0,0.4); }
-      .view-panel { display: none; } .view-panel.active { display: block; animation: fadeIn 0.3s ease; }
-      @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
-      
-      .stat-group { display: flex; flex-direction: column; margin-bottom: 8px; }
-      .stat-header { display: flex; justify-content: space-between; font-size: 12px; font-weight: 600; margin-bottom: 4px; color: inherit; }
-      .stat-bar-full { width: 100%; height: 6px; background: #e5e7eb; border-radius: 3px; overflow: hidden; }
-      .stat-bar-full > div { height: 100%; border-radius: 3px; transition: width 0.3s; }
-      .stat-subtext { font-size: 11px; color: #6b7280; margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-      .card-right { flex: 1; display: flex; flex-direction: column; justify-content: center; padding-left: 15px; border-left: 1px solid rgba(150,150,150,0.1); min-width: 0; }
-      
-      .stat-bar { width: 100%; height: 4px; background: #e5e7eb; border-radius: 2px; overflow: hidden; }
-      .stat-bar > div { height: 100%; border-radius: 2px; transition: width 0.3s; }
-
-      .global-stats { display: flex; flex-direction: column; gap: 15px; background: white; padding: 20px; border-radius: 12px; box-shadow: 0 2px 10px rgba(0,0,0,0.03); margin-bottom: 30px; text-align: center; box-sizing: border-box; width: 100%; }
-      .stats-row { display: flex; justify-content: center; width: 100%; align-items: center; }
-      .stats-row.bottom-row { border-top: 1px dashed rgba(150,150,150,0.2); padding-top: 15px; }
-      .stats-row .g-item { flex: 1; border-right: 1px dashed rgba(150,150,150,0.2); min-width: 0; box-sizing: border-box; position: relative; padding: 0 10px; }
-      .stats-row .g-item:last-child { border-right: none; }
-      @media (max-width: 768px) { .stats-row { flex-direction: column; gap: 15px; } .stats-row.bottom-row { border-top: none; padding-top: 0; } .stats-row .g-item { border-right: none !important; border-bottom: 1px dashed rgba(150,150,150,0.2); padding-bottom: 15px; } .stats-row .g-item:last-child { border-bottom: none; padding-bottom: 0; } }
-
+    const themeStyles = `${UI_STYLES}
+      ${sys.custom_bg ? `body { background: url('${sys.custom_bg}') center / cover fixed; }` : ''}
       ${themeOverrides}
     `;
 
@@ -1126,7 +1078,7 @@ async function handleRequest(request, env, ctx) {
       if (results && results.length > 0) {
         for (const s of results) {
           const isOnline = (now - s.last_updated) < offlineThresMs;
-          const status = isOnline ? '<span style="color:green; font-weight:bold;">在线</span>' : '<span style="color:red; font-weight:bold;">离线</span>';
+          const status = isOnline ? '<span class="status-label">在线</span>' : '<span class="status-label offline">离线</span>';
           const hiddenBadge = s.is_hidden === 'true' ? '<span style="background:#64748b; color:white; padding:2px 6px; border-radius:4px; font-size:12px; margin-left:5px;">已隐藏</span>' : '';
           
           const cmds = await getCmds(s);
@@ -1134,22 +1086,22 @@ async function handleRequest(request, env, ctx) {
           
           trs += `
             <tr>
-              <td>${s.name} ${hiddenBadge}</td>
-              <td>${s.server_group || '默认分组'}</td>
-              <td><span style="background:#e2e8f0; color:#475569; padding:2px 6px; border-radius:4px; font-size:12px;">${osType}</span></td>
-              <td>${status}</td>
+              <td data-label="节点">${s.name} ${hiddenBadge}</td>
+              <td data-label="分组">${s.server_group || '默认分组'}</td>
+              <td data-label="系统"><span style="background:#e2e8f0; color:#475569; padding:2px 6px; border-radius:4px; font-size:12px;">${osType}</span></td>
+              <td data-label="状态">${status}</td>
               <td>
                 <div style="display:flex; flex-direction:column; gap:6px;">
-                  <div style="display:flex; align-items:center; gap:5px;">
-                    <input type="text" readonly value='${cmd}' style="width:200px; padding:6px; border:1px solid #ccc; border-radius:4px;" id="cmd-${s.id}">
+                  <div class="install-actions">
+                    <input aria-label="${escapeHtml(s.name)}的安装命令" type="text" readonly value='${cmd}' style="width:200px; padding:6px; border:1px solid #ccc; border-radius:4px;" id="cmd-${s.id}">
                     <button onclick="copyCmd('${s.id}')" class="btn btn-green" style="white-space:nowrap;">复制安装</button>
                     <input type="hidden" id="uncmd-${s.id}" value='${unCmd}'>
-                    <button onclick="copyUnCmd('${s.id}')" class="btn btn-gray" style="white-space:nowrap;">一键卸载</button>
+                    <button onclick="copyUnCmd('${s.id}')" class="btn btn-gray" style="white-space:nowrap;">复制卸载</button>
                   </div>
-                  <div style="display:flex; gap:5px;">
-                    <button onclick="openTerminal('${s.id}')" class="btn btn-blue" style="white-space:nowrap;" ${String(sys.terminal_enabled) === 'true' && s.agent_os !== 'windows' ? '' : 'disabled title="请先在系统设置开启网页终端，Windows 节点不支持"'}>🖥️ 终端</button>
-                    <button onclick="openEditModal('${s.id}', '${s.name}', '${s.server_group||''}', '${s.price||''}', '${s.expire_date||''}', '${s.bandwidth||''}', '${s.traffic_limit||''}', '${osType}', '${s.is_hidden||'false'}', '${s.reset_day||'1'}')" class="btn btn-blue" style="white-space:nowrap;">✏️ 编辑信息</button>
-                    <button onclick="deleteServer('${s.id}')" class="btn btn-red" style="white-space:nowrap;">🗑️ 删除节点</button>
+                  <div class="node-actions">
+                    <button onclick="openTerminal('${s.id}')" class="btn btn-blue" style="white-space:nowrap;" ${String(sys.terminal_enabled) === 'true' && s.agent_os !== 'windows' ? '' : 'disabled title="请先在系统设置开启网页终端，Windows 节点不支持"'}>终端</button>
+                    <button onclick="openEditModal('${s.id}', '${s.name}', '${s.server_group||''}', '${s.price||''}', '${s.expire_date||''}', '${s.bandwidth||''}', '${s.traffic_limit||''}', '${osType}', '${s.is_hidden||'false'}', '${s.reset_day||'1'}')" class="btn btn-blue" style="white-space:nowrap;">编辑信息</button>
+                    <button onclick="deleteServer('${s.id}')" class="btn btn-red" style="white-space:nowrap;">删除节点</button>
                   </div>
                 </div>
               </td>
@@ -1176,138 +1128,131 @@ async function handleRequest(request, env, ctx) {
       });
 
       const html = `<!DOCTYPE html>
-      <html>
+      <html lang="zh-CN">
       <head>
         <meta charset="UTF-8">
         <title>${sys.admin_title}</title>
-        <style>
-          body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; padding: 20px; background: #f0f2f5; color: #333;}
-          .card { background: white; padding: 25px; border-radius: 10px; box-shadow: 0 4px 6px rgba(0,0,0,0.05); max-width: 1100px; margin: 0 auto 20px auto; }
-          h2 { margin-top: 0; border-bottom: 2px solid #f0f2f5; padding-bottom: 10px; font-size: 20px;}
-          table { width: 100%; border-collapse: collapse; margin-top: 15px; font-size: 14px; }
-          th, td { border: 1px solid #eee; padding: 12px; text-align: left; vertical-align: middle; }
-          th { background: #f8f9fa; }
-          .btn { cursor: pointer; border-radius: 4px; font-size: 13px; transition: opacity 0.2s; border: none; padding: 6px 10px; color: white; margin-left: 5px; }
-          .btn:hover { opacity: 0.8; }
-          .btn-blue { background: #3b82f6; } .btn-green { background: #10b981; } .btn-red { background: #ef4444; } .btn-gray { background: #6b7280; }
-          .settings-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-bottom: 20px; }
-          .form-group { display: flex; flex-direction: column; margin-bottom: 15px; }
-          .form-group label { font-size: 14px; font-weight: 600; margin-bottom: 6px; color: #555;}
-          .form-group input[type="text"], .form-group select, .form-group input[type="date"], .form-group input[type="number"] { padding: 10px; border: 1px solid #ccc; border-radius: 6px; }
-          .form-group textarea { padding: 10px; border: 1px solid #ccc; border-radius: 6px; font-family: monospace; font-size: 12px; resize: vertical; line-height: 1.4; background: #fafafa;}
-          .checkbox-group { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; font-size: 14px;}
-          .checkbox-group input { width: 18px; height: 18px; cursor: pointer; }
-          .modal { display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.5); z-index: 100; overflow-y: auto; }
-          .modal-content { background: white; padding: 20px; border-radius: 8px; width: 450px; max-width: 95%; margin: 40px auto; position: relative; max-height: 85vh; overflow-y: auto; box-sizing: border-box; }
-          .modal input, .modal select { width: 100%; padding: 8px; margin-bottom: 12px; border: 1px solid #ccc; border-radius: 4px; box-sizing: border-box;}
-          .modal label { font-size: 14px; color: #555; display: block; margin-bottom: 4px; font-weight: bold;}
-        </style>
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <style>${themeStyles}</style>
       </head>
-      <body>
-        <div class="card">
-          <h2>🛠️ 全局设置与高级自定义</h2>
+      <body class="${sys.theme || 'theme1'}">
+        ${navigationHtml(sys.admin_path, 'admin')}
+        <main class="workspace" id="workspace"><div class="container">
+        <div class="page-heading"><div><h1>节点管理</h1><p>连接服务器，管理配置与日常运维。</p></div><a class="ui-button" href="/">查看监控</a></div>
+        <p id="admin-feedback" class="inline-feedback" role="status" hidden></p>
+        <section class="card" id="nodes">
+          <div class="section-head"><div><h2>节点列表</h2><p class="section-caption">安装探针、打开终端，或管理价格、到期日与流量配额。</p></div><span class="page-tag">${results.length} 个节点</span></div>
+          <label class="admin-search" for="admin-search">查找已配置节点<input id="admin-search" type="search" placeholder="搜索节点名称、分组或系统"></label><p id="admin-search-status" class="results-meta" role="status"></p>
+          <div class="node-create">
+            <label for="newName">节点名称<input type="text" id="newName" placeholder="例如：香港边缘节点"></label>
+            <label for="newOs">运行环境<select id="newOs">
+              <option value="debian">Linux (Systemd)</option>
+              <option value="alpine">Alpine (OpenRC)</option>
+              <option value="windows">Windows (PowerShell)</option>
+            </select></label>
+            <button id="btn-add-server" onclick="addServer()" class="btn btn-blue" style="padding: 9px 15px;">+ 添加新服务器</button>
+
+          </div>
+          <div class="table-responsive"><table class="node-table">
+            <thead><tr><th>节点名称</th><th>分组</th><th>系统环境</th><th>在线状态</th><th>操作 (复制命令并在 VPS 执行)</th></tr></thead><tbody>
+            ${trs || '<tr><td colspan="5" style="text-align:center; padding: 30px; color:#666;">暂无服务器，请在上方添加</td></tr>'}
+          </tbody></table></div>
+        </section>
+
+        <details class="card" id="settings">
+          <summary class="settings-heading"><div><h2>系统设置</h2><p class="section-caption">显示、采样频率、安全和告警</p></div></summary>
           <div class="settings-grid">
             <div>
               <div class="form-group">
-                <label>🎨 前端主题风格 <button onclick="pullGithubNodes(event)" type="button" class="btn btn-green" style="margin-left:10px; font-size:12px; padding:3px 8px;">🔄 手动更新测速/主题数据</button></label>
+                <label> 前端主题风格 <button onclick="pullGithubNodes(event)" type="button" class="btn btn-green" style="margin-left:10px; font-size:12px; padding:3px 8px;"> 手动更新测速/主题数据</button></label>
                 <select id="cfg_theme" onchange="toggleCustomCss()">
                   ${themeSelectOptions}
                 </select>
               </div>
               <div class="form-group" id="custom_css_group" style="display: ${currentThemeObj.has_custom_css || sys.theme === 'theme6' ? 'flex' : 'none'};">
-                <label>🧑‍💻 自定义 CSS 代码</label>
+                <label>‍ 自定义 CSS 代码</label>
                 <textarea id="cfg_custom_css" rows="5" placeholder="body.theme6 { background: #000; } ...">${sys.custom_css || ''}</textarea>
               </div>
               <div class="form-group">
-                <label>🧑‍💻 自定义 &lt;head&gt; 注入 (引入字体/外部CSS等)</label>
+                <label>‍ 自定义 &lt;head&gt; 注入 (引入字体/外部CSS等)</label>
                 <textarea id="cfg_custom_head" rows="3" placeholder="&lt;link rel='stylesheet' href='...'&gt;">${sys.custom_head || ''}</textarea>
               </div>
               <div class="form-group">
-                <label>🧑‍💻 自定义底部 Script 注入 (可执行任意 JS, 接管页面渲染)</label>
+                <label>‍ 自定义底部 Script 注入 (可执行任意 JS, 接管页面渲染)</label>
                 <textarea id="cfg_custom_script" rows="4" placeholder="&lt;script&gt;console.log('Hello');&lt;/script&gt;">${sys.custom_script || ''}</textarea>
               </div>
               <div class="form-group">
-                <label>🖼️ 自定义背景图片 (上传或填URL，开启后强制全透明)</label>
+                <label> 自定义背景图片 (上传或填URL，作为工作区背景)</label>
                 <div style="display:flex; gap:8px;">
                    <input type="text" id="cfg_custom_bg" value="${sys.custom_bg || ''}" placeholder="粘贴图片 URL 或 点击上传" style="flex:1;">
                    <input type="file" id="bg_file" accept="image/*" style="display:none;" onchange="uploadBg(this)">
-                   <button class="btn btn-gray" onclick="document.getElementById('bg_file').click()">📁 本地上传</button>
+                   <button class="btn btn-gray" onclick="document.getElementById('bg_file').click()"> 本地上传</button>
                 </div>
                 <img id="bg_preview" src="${sys.custom_bg || ''}" style="max-height: 120px; margin-top: 10px; border-radius: 6px; box-shadow: 0 2px 5px rgba(0,0,0,0.2); display: ${sys.custom_bg ? 'block' : 'none'}; object-fit: cover;">
               </div>
               <div class="form-group">
-                <label>前台看板标题</label>
-                <input type="text" id="cfg_site_title" value="${sys.site_title}">
+                <label for="cfg_site_title">前台看板标题</label> <input type="text" id="cfg_site_title" value="${sys.site_title}">
               </div>
               <div class="form-group">
-                <label>后台标签栏名称</label>
-                <input type="text" id="cfg_admin_title" value="${sys.admin_title}">
+                <label for="cfg_admin_title">后台标签栏名称</label> <input type="text" id="cfg_admin_title" value="${sys.admin_title}">
               </div>
               <div class="form-group">
-                <label>⏱️ Agent 上报间隔 (秒)</label>
-                <input type="number" id="cfg_report_interval" value="${sys.report_interval || '5'}" min="1" max="120" placeholder="默认 5 秒">
+                <label for="cfg_report_interval">⏱ Agent 上报间隔 (秒)</label> <input type="number" id="cfg_report_interval" value="${sys.report_interval || '5'}" min="1" max="120" placeholder="默认 5 秒">
               </div>
               <div class="form-group">
-                <label>📡 频率模式</label>
-                <select id="cfg_frequency_mode" onchange="toggleFreqMode()">
+                <label for="cfg_frequency_mode"> 频率模式</label> <select id="cfg_frequency_mode" onchange="toggleFreqMode()">
                   <option value="fixed" ${String(sys.frequency_mode || 'fixed') === 'fixed' ? 'selected' : ''}>固定间隔（保持旧行为）</option>
                   <option value="dynamic" ${String(sys.frequency_mode) === 'dynamic' ? 'selected' : ''}>按观看人群自动调整（K-UI 同款 5/10/30）</option>
                 </select>
-                <small style="color:#64748b;">管理员看板在线 5s；仅公开看板 10s；无人 30s</small>
+                <small style="color:var(--ui-muted);">管理员看板在线 5s；仅公开看板 10s；无人 30s</small>
               </div>
               <div id="freq_dynamic_group" style="display:${String(sys.frequency_mode) === 'dynamic' ? 'grid' : 'none'}; grid-template-columns:1fr 1fr; gap:12px;">
                 <div class="form-group">
-                  <label>公开看板间隔 (秒)</label>
-                  <input type="number" id="cfg_report_interval_public" value="${sys.report_interval_public || '10'}" min="10" max="120">
+                  <label for="cfg_report_interval_public">公开看板间隔 (秒)</label> <input type="number" id="cfg_report_interval_public" value="${sys.report_interval_public || '10'}" min="10" max="120">
                 </div>
                 <div class="form-group">
-                  <label>空闲间隔 (秒)</label>
-                  <input type="number" id="cfg_report_interval_idle" value="${sys.report_interval_idle || '30'}" min="30" max="600">
+                  <label for="cfg_report_interval_idle">空闲间隔 (秒)</label> <input type="number" id="cfg_report_interval_idle" value="${sys.report_interval_idle || '30'}" min="30" max="600">
                 </div>
               </div>
               <div class="form-group">
-                <label>🖥️ 网页终端</label>
-                <select id="cfg_terminal_enabled">
+                <label for="cfg_terminal_enabled"> 网页终端</label> <select id="cfg_terminal_enabled">
                   <option value="false" ${String(sys.terminal_enabled) !== 'true' ? 'selected' : ''}>关闭</option>
                   <option value="true" ${String(sys.terminal_enabled) === 'true' ? 'selected' : ''}>开启（仅 Linux/Alpine）</option>
                 </select>
-                <small style="color:#64748b;">Windows 节点只保留指标上报，不提供终端</small>
+                <small style="color:var(--ui-muted);">Windows 节点只保留指标上报，不提供终端</small>
               </div>
               <div class="form-group">
-                <label>🔢 单节点终端会话上限</label>
-                <input type="number" id="cfg_terminal_max_sessions" value="${sys.terminal_max_sessions || '5'}" min="1" max="20" placeholder="默认 5 个">
-                <small style="color:#64748b;">同一节点同时打开的终端数，超出时会提示关闭或接管旧会话</small>
+                <label for="cfg_terminal_max_sessions"> 单节点终端会话上限</label> <input type="number" id="cfg_terminal_max_sessions" value="${sys.terminal_max_sessions || '5'}" min="1" max="20" placeholder="默认 5 个">
+                <small style="color:var(--ui-muted);">同一节点同时打开的终端数，超出时会提示关闭或接管旧会话</small>
               </div>
               <div class="form-group">
-                <label>📊 当前频率状态</label>
-                <div id="freq_status" style="font-size:12px;color:#475569;padding:6px 8px;background:#f1f5f9;border-radius:6px;">读取中…</div>
+                <label> 当前频率状态</label>
+                <div id="freq_status" style="font-size:12px;color:var(--ui-muted);padding:6px 8px;background:var(--ui-soft);border-radius:6px;">读取中…</div>
               </div>
               <div class="form-group">
-                <label>⏱️ 前台判定离线时间 (秒)</label>
-                <input type="number" id="cfg_offline_threshold" value="${sys.offline_threshold || '30'}" min="5" placeholder="默认 30 秒 (即多少秒未上报判定为离线)">
+                <label for="cfg_offline_threshold">⏱ 前台判定离线时间 (秒)</label> <input type="number" id="cfg_offline_threshold" value="${sys.offline_threshold || '30'}" min="5" placeholder="默认 30 秒 (即多少秒未上报判定为离线)">
               </div>
               <div class="form-group">
-                <label>⏱️ TG掉线告警阈值 (秒)</label>
-                <input type="number" id="cfg_alert_threshold" value="${sys.alert_threshold || '120'}" min="10" placeholder="默认 120 秒 (即超过多少秒不报才推TG)">
+                <label for="cfg_alert_threshold">⏱ TG掉线告警阈值 (秒)</label> <input type="number" id="cfg_alert_threshold" value="${sys.alert_threshold || '120'}" min="10" placeholder="默认 120 秒 (即超过多少秒不报才推TG)">
               </div>
               
               <hr style="margin: 20px 0; border: none; border-top: 1px dashed #ccc;">
-              <label style="font-size: 14px; font-weight: 600; margin-bottom: 10px; display: block; color: #d97706;">📢 首页弹窗公告设置</label>
+              <label style="font-size: 14px; font-weight: 600; margin-bottom: 10px; display: block; color:var(--ui-text);"> 首页弹窗公告设置</label>
               <div class="checkbox-group">
                 <input type="checkbox" id="cfg_enable_popup" ${sys.enable_popup === 'true' ? 'checked' : ''} onchange="document.getElementById('popup_content_group').style.display = this.checked ? 'block' : 'none'">
                 <label for="cfg_enable_popup"><b>开启访客首次访问弹窗</b> (按IP和浏览器缓存控制)</label>
               </div>
               <div class="form-group" id="popup_content_group" style="display: ${sys.enable_popup === 'true' ? 'block' : 'none'}; margin-top: 10px;">
-                <label>📝 弹窗显示内容 (支持 HTML)</label>
+                <label> 弹窗显示内容 (支持 HTML)</label>
                 <textarea id="cfg_popup_content" rows="5" placeholder="<h3>公告</h3><p>自定义内容...</p>">${sys.popup_content || ''}</textarea>
               </div>
             </div>
             <div>
-              <label style="font-size: 14px; font-weight: 600; margin-bottom: 10px; display: block; color: #555;">👁️ 前台展示控制</label>
+              <label style="font-size: 14px; font-weight: 600; margin-bottom: 10px; display: block; color:var(--ui-muted);"> 前台展示控制</label>
               
-              <div class="checkbox-group" style="background:#fefce8; padding:8px; border-radius:6px; border:1px solid #fef08a; margin-bottom:15px;">
+              <div class="checkbox-group setting-notice">
                 <input type="checkbox" id="cfg_auto_reset_traffic" ${sys.auto_reset_traffic === 'true' ? 'checked' : ''}>
-                <label for="cfg_auto_reset_traffic"><b>启用流量按期重置 (全局总控开关)</b><br><span style="font-size:12px;color:#854d0e;font-weight:normal;">开启后，各节点将根据其独立设置的「重置日」自动清零流量。若关闭，则所有节点仅显示累计总流量。二者完美协同，不会冲突。</span></label>
+                <label for="cfg_auto_reset_traffic"><b>启用流量按期重置 (全局总控开关)</b><br><span style="font-size:12px;color:var(--ui-muted);font-weight:normal;">开启后，各节点将根据其独立设置的「重置日」自动清零流量。若关闭，则所有节点仅显示累计总流量。二者完美协同，不会冲突。</span></label>
               </div>
 
               <div class="checkbox-group"><input type="checkbox" id="cfg_is_public" ${sys.is_public === 'true' ? 'checked' : ''}><label for="cfg_is_public"><b>公开访问</b> (取消勾选后，访客必须输入密码才能查看探针)</label></div>
@@ -1318,10 +1263,9 @@ async function handleRequest(request, env, ctx) {
               <div class="checkbox-group"><input type="checkbox" id="cfg_num_anim" ${sys.num_anim !== 'false' ? 'checked' : ''}><label for="cfg_num_anim"><b>数字平滑动画</b>（关闭后数字直接跳到最新值）</label></div>
               
               <hr style="margin: 15px 0; border: none; border-top: 1px dashed #ccc;">
-              <label style="font-size: 14px; font-weight: 600; margin-bottom: 10px; display: block; color: #0284c7;">⚙️ 安全与路由控制</label>
+              <label style="font-size: 14px; font-weight: 600; margin-bottom: 10px; display: block; color:var(--ui-text);"> 安全与路由控制</label>
               <div class="form-group" style="margin-bottom: 10px;">
-                <label>后台管理路径 (默认: /admin)</label>
-                <input type="text" id="cfg_admin_path" value="${sys.admin_path}" placeholder="例如: /xiaok-panel">
+                <label for="cfg_admin_path">后台管理路径 (默认: /admin)</label> <input type="text" id="cfg_admin_path" value="${sys.admin_path}" placeholder="例如: /xiaok-panel">
               </div>
               <div class="checkbox-group">
                 <input type="checkbox" id="cfg_show_admin_btn" ${sys.show_admin_btn === 'true' ? 'checked' : ''}>
@@ -1332,82 +1276,63 @@ async function handleRequest(request, env, ctx) {
                 <input type="text" id="cfg_asset_currency" value="${sys.asset_currency || '元'}" style="width: 120px; padding: 6px;">
               </div>
               <div class="form-group" id="ranking_api_group" style="display: block; margin-left: 0px; margin-top: 10px; margin-bottom: 15px;">
-                <label style="font-size: 14px; color:#10b981; font-weight: bold;">✅ 已通过 Gossip 加入排名</label>
-                <input type="hidden" id="cfg_seed_nodes" value="still-cell-000f.a6856191801.workers.dev">
+                <label style="font-size: 14px; color:#10b981; font-weight: bold;"> 已通过 Gossip 加入排名</label>
+                <input type="hidden" id="cfg_seed_nodes" value="${escapeHtml(sys.seed_nodes)}">
               </div>
 
               <hr style="margin: 20px 0; border: none; border-top: 1px dashed #ccc;">
-              <label style="font-size: 14px; font-weight: 600; margin-bottom: 10px; display: block; color: #e63946;">✈️ Telegram 机器人管理与告警</label>
-              <p style="font-size: 12px; color: #666; margin-top: -5px; margin-bottom: 10px;">填写下方信息并保存后，将在机器人内解锁<b>交互式控制面板</b> (发 <code>/menu</code>) 并自动开通节点离线通知。由于机制原因修改保存后会自动绑定 Webhook。</p>
+              <label style="font-size: 14px; font-weight: 600; margin-bottom: 10px; display: block; color:var(--ui-text);"> Telegram 机器人管理与告警</label>
+              <p style="font-size: 12px; color:var(--ui-muted); margin-top: -5px; margin-bottom: 10px;">填写下方信息并保存后，将在机器人内解锁<b>交互式控制面板</b> (发 <code>/menu</code>) 并自动开通节点离线通知。由于机制原因修改保存后会自动绑定 Webhook。</p>
               <div class="form-group">
-                <label>开启状态</label>
-                <select id="cfg_tg_notify">
+                <label for="cfg_tg_notify">开启状态</label> <select id="cfg_tg_notify">
                   <option value="false" ${sys.tg_notify !== 'true' ? 'selected' : ''}>关闭告警 (仅使用机器人管理功能)</option>
                   <option value="true" ${sys.tg_notify === 'true' ? 'selected' : ''}>开启告警与管理 (掉线自动推送)</option>
                 </select>
               </div>
-              <div class="form-group"><label>Bot Token</label><input type="text" id="cfg_tg_bot_token" value="${sys.tg_bot_token || ''}" placeholder="如: 12345678:ABCDEFG..."></div>
-              <div class="form-group"><label>Chat ID</label><input type="text" id="cfg_tg_chat_id" value="${sys.tg_chat_id || ''}" placeholder="如: 123456789"></div>
+              <div class="form-group"><label for="cfg_tg_bot_token">Bot Token</label> <input type="text" id="cfg_tg_bot_token" value="${sys.tg_bot_token || ''}" placeholder="如: 12345678:ABCDEFG..."></div>
+              <div class="form-group"><label for="cfg_tg_chat_id">Chat ID</label> <input type="text" id="cfg_tg_chat_id" value="${sys.tg_chat_id || ''}" placeholder="如: 123456789"></div>
 
               <hr style="margin: 20px 0; border: none; border-top: 1px dashed #ccc;">
-              <label style="font-size: 14px; font-weight: 600; margin-bottom: 10px; display: block; color: #8b5cf6;">📡 三网延迟测试节点选择 (动态下发更新)</label>
-              <div class="form-group"><label>电信 (CT) 测速节点</label><select id="cfg_ping_node_ct">${buildOpts(pingOpts.ct, sys.ping_node_ct)}</select></div>
-              <div class="form-group"><label>联通 (CU) 测速节点</label><select id="cfg_ping_node_cu">${buildOpts(pingOpts.cu, sys.ping_node_cu)}</select></div>
-              <div class="form-group"><label>移动 (CM) 测速节点</label><select id="cfg_ping_node_cm">${buildOpts(pingOpts.cm, sys.ping_node_cm)}</select></div>
+              <label style="font-size: 14px; font-weight: 600; margin-bottom: 10px; display: block; color:var(--ui-text);"> 三网延迟测试节点选择 (动态下发更新)</label>
+              <div class="form-group"><label for="cfg_ping_node_ct">电信 (CT) 测速节点</label> <select id="cfg_ping_node_ct">${buildOpts(pingOpts.ct, sys.ping_node_ct)}</select></div>
+              <div class="form-group"><label for="cfg_ping_node_cu">联通 (CU) 测速节点</label> <select id="cfg_ping_node_cu">${buildOpts(pingOpts.cu, sys.ping_node_cu)}</select></div>
+              <div class="form-group"><label for="cfg_ping_node_cm">移动 (CM) 测速节点</label> <select id="cfg_ping_node_cm">${buildOpts(pingOpts.cm, sys.ping_node_cm)}</select></div>
             </div>
           </div>
-          <button onclick="saveSettings()" class="btn btn-blue" style="padding: 10px 20px; font-size: 15px;">💾 保存全局设置</button>
-        </div>
-
-        <div class="card">
-          <h2>${sys.admin_title} - 节点列表</h2>
-          <div style="margin-bottom: 15px; display: flex; align-items: center; gap: 8px;">
-            <input type="text" id="newName" placeholder="输入新服务器名称" style="padding: 8px; width: 180px; border:1px solid #ccc; border-radius:4px;">
-            <select id="newOs" style="padding: 8px; border:1px solid #ccc; border-radius:4px; margin-right:5px; background: white;">
-              <option value="debian">Linux (Systemd)</option>
-              <option value="alpine">Alpine (OpenRC)</option>
-              <option value="windows">Windows (PowerShell)</option>
-            </select>
-            <button onclick="addServer()" class="btn btn-blue" style="padding: 9px 15px;">+ 添加新服务器</button>
-            <a href="/" style="margin-left: auto; color: #3b82f6; text-decoration: none; font-weight:bold;">👉 前往大盘预览</a>
-          </div>
-          <table>
-            <tr><th>节点名称</th><th>分组</th><th>系统环境</th><th>在线状态</th><th>操作 (复制命令并在 VPS 执行)</th></tr>
-            ${trs || '<tr><td colspan="5" style="text-align:center; padding: 30px; color:#666;">暂无服务器，请在上方添加</td></tr>'}
-          </table>
-        </div>
+          <div class="settings-save"><p>修改后统一保存生效</p><button id="btn-save-settings" onclick="saveSettings()" class="btn btn-blue">保存全局设置</button></div>
+        </details>
 
         <div id="editModal" class="modal">
           <div class="modal-content">
-            <h3 style="margin-top:0;">✏️ 编辑服务器信息</h3>
+            <h3 style="margin-top:0;">编辑服务器信息</h3><p id="edit-feedback" class="inline-feedback" role="status" hidden></p>
             <input type="hidden" id="editId">
-            <label>节点名称</label> <input type="text" id="editName" placeholder="如：香港 CN2">
-            <label>前台可见性</label> 
-            <select id="editHidden" style="background: white;">
+            <label for="editName">节点名称</label> <input type="text" id="editName" placeholder="如：香港 CN2">
+            <label for="editHidden">前台可见性</label> <select id="editHidden" style="background:var(--ui-surface);">
               <option value="false">显示 (默认)</option>
               <option value="true">隐藏 (不在前台大盘展示)</option>
             </select>
-            <label>服务器系统环境</label> 
-            <select id="editOs" style="background: white;">
+            <label for="editOs">服务器系统环境</label> <select id="editOs" style="background:var(--ui-surface);">
               <option value="debian">Linux (Debian/Ubuntu/CentOS/Systemd)</option>
               <option value="alpine">Alpine Linux (OpenRC/Ash)</option>
               <option value="windows">Windows (PowerShell)</option>
             </select>
-            <label>分组名称</label> <input type="text" id="editGroup" placeholder="如：美国 VPS">
-            <label>价格 (支持外币识别如: 10USD/月, 5EUR/年)</label> <input type="text" id="editPrice" placeholder="如：10USD/Year 或 免费">
-            <label>到期时间</label> <input type="date" id="editExpire">
-            <label>每月流量重置日 (1-31) <span style="font-size: 12px; color: #ef4444; font-weight: normal;">(需在左侧开启全局重置总控)</span></label>
+            <label for="editGroup">分组名称</label> <input type="text" id="editGroup" placeholder="如：美国 VPS">
+            <label for="editPrice">价格 (支持外币识别如: 10USD/月, 5EUR/年)</label> <input type="text" id="editPrice" placeholder="如：10USD/Year 或 免费">
+            <label for="editExpire">到期时间</label> <input type="date" id="editExpire">
+            <label>每月流量重置日 (1-31) <span style="font-size: 12px; color: #ef4444; font-weight: normal;">(需先开启全局流量重置)</span></label>
             <input type="number" id="editResetDay" placeholder="1" min="1" max="31">
-            <label>带宽 (前端徽章)</label> <input type="text" id="editBandwidth" placeholder="如：1Gbps 或 200Mbps">
-            <label>流量总量 (前端徽章)</label> <input type="text" id="editTraffic" placeholder="如：1TB/月">
+            <label for="editBandwidth">带宽 (前端徽章)</label> <input type="text" id="editBandwidth" placeholder="如：1Gbps 或 200Mbps">
+            <label for="editTraffic">流量总量 (前端徽章)</label> <input type="text" id="editTraffic" placeholder="如：1TB/月">
             <div style="text-align: right; margin-top: 10px;">
-              <button onclick="closeModal()" style="padding: 8px 15px; border: 1px solid #ccc; background: white; margin-right: 5px; cursor:pointer;">取消</button>
-              <button onclick="saveEdit()" class="btn btn-blue" style="padding: 8px 15px;">保存更改</button>
+              <button onclick="closeModal()" class="ui-button">取消</button>
+              <button id="btn-save-edit" onclick="saveEdit()" class="btn btn-blue" style="padding: 8px 15px;">保存更改</button>
              </div>
           </div>
         </div>
         
         ${getFooterHtml(sys)}
+        </div></main>
+        <script>${UI_CLIENT_JS}</script>
 
         <script>
           async function pullGithubNodes(event) {
@@ -1449,6 +1374,25 @@ async function handleRequest(request, env, ctx) {
             };
             reader.readAsDataURL(file);
           }
+          async function adminRequest(data, button, feedbackId = 'admin-feedback') {
+            const feedback = document.getElementById(feedbackId);
+            feedback.hidden = true;
+            if (button) button.disabled = true;
+            try {
+              const res = await fetch('${sys.admin_path}/api', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
+              if (!res.ok) {
+                let message = '操作失败，请稍后重试';
+                try { const result = await res.json(); message = result.error || message; } catch (e) {}
+                throw new Error(message);
+              }
+              return true;
+            } catch (error) {
+              feedback.textContent = error.message === 'Failed to fetch' ? '网络连接失败，输入内容已保留，请重试。' : error.message;
+              feedback.hidden = false;
+              feedback.scrollIntoView({ block: 'nearest' });
+              return false;
+            } finally { if (button) button.disabled = false; }
+          }
           async function saveSettings() {
             const data = {
               action: 'save_settings',
@@ -1489,28 +1433,22 @@ async function handleRequest(request, env, ctx) {
                 ping_node_cm: document.getElementById('cfg_ping_node_cm').value
               }
             };
-            const res = await fetch('${sys.admin_path}/api', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
-            if (res.ok) { 
-              alert('✅ 设置已保存！如果您配置了机器人，现在可以前往 Telegram 发送 /menu 测试，或查看左下角是否有 Menu 快捷菜单。'); 
+            if (await adminRequest(data, document.getElementById('btn-save-settings'))) {
               const newPath = document.getElementById('cfg_admin_path').value || '/admin';
-              window.location.href = newPath.startsWith('/') ? newPath : '/' + newPath; 
-            } else {
-              let msg = '保存失败';
-              try { const j = await res.json(); msg = j.error || msg; } catch (e) {}
-              alert(msg);
+              window.location.href = (newPath.startsWith('/') ? newPath : '/' + newPath) + '#settings';
             }
           }
+
           async function addServer() {
-            const name = document.getElementById('newName').value;
+            const field = document.getElementById('newName');
+            const name = field.value.trim();
+            if (!name) { field.setCustomValidity('请输入节点名称'); field.reportValidity(); return; }
             const agentOs = document.getElementById('newOs').value;
-            if (!name) return alert('请输入名称');
-            const res = await fetch('${sys.admin_path}/api', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'add', name: name, agent_os: agentOs }) });
-            if (res.ok) location.reload(); else alert('添加失败');
+            if (await adminRequest({ action: 'add', name, agent_os: agentOs }, document.getElementById('btn-add-server'))) location.reload();
           }
           async function deleteServer(id) {
             if (!confirm('确定要删除这个节点吗？')) return;
-            const res = await fetch('${sys.admin_path}/api', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'delete', id }) });
-            if (res.ok) location.reload(); else alert('删除失败');
+            if (await adminRequest({ action: 'delete', id })) location.reload();
           }
           function copyCmd(id) {
             const input = document.getElementById('cmd-' + id);
@@ -1546,7 +1484,7 @@ async function handleRequest(request, env, ctx) {
             document.getElementById('editTraffic').value = traffic || '';
             document.getElementById('editModal').style.display = 'block';
           }
-          function closeModal() { document.getElementById('editModal').style.display = 'none'; }
+          function closeModal() { document.getElementById('editModal').style.display = 'none'; document.getElementById('edit-feedback').hidden = true; }
           async function saveEdit() {
             const data = {
               action: 'edit', 
@@ -1559,8 +1497,7 @@ async function handleRequest(request, env, ctx) {
               reset_day: document.getElementById('editResetDay').value,
               is_hidden: document.getElementById('editHidden').value
             };
-            const res = await fetch('${sys.admin_path}/api', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
-            if (res.ok) location.reload(); else alert('保存失败');
+            if (await adminRequest(data, document.getElementById('btn-save-edit'), 'edit-feedback')) location.reload();
           }
           function toggleFreqMode() {
             const el = document.getElementById('cfg_frequency_mode');
@@ -1579,6 +1516,16 @@ async function handleRequest(request, env, ctx) {
               el.textContent = '档位 ' + (state.tier || 'idle') + ' · ' + (state.interval || 30) + 's · 管理员 ' + (counts.admin || 0) + ' / 访客 ' + (counts.public || 0);
             } catch (e) { el.textContent = '读取失败'; }
           }
+          document.getElementById('newName').addEventListener('input', function () { this.setCustomValidity(''); });
+          document.getElementById('admin-search').addEventListener('input', function () {
+            const query = this.value.trim().toLowerCase();
+            let count = 0;
+            document.querySelectorAll('.node-table tbody tr').forEach(row => {
+              row.hidden = !row.textContent.toLowerCase().includes(query);
+              if (!row.hidden) count++;
+            });
+            document.getElementById('admin-search-status').textContent = count ? '找到 ' + count + ' 个节点' : '没有匹配的节点，请调整关键词。';
+          });
           toggleFreqMode();
           loadFreqStatus();
           setInterval(loadFreqStatus, 10000);
@@ -2418,27 +2365,18 @@ rm -f /tmp/cf_install.sh
         const dDiskTotalBytes = parseFloat(server.disk_total || 0) * 1048576;
 
         const detailHtml = `<!DOCTYPE html>
-        <html>
+        <html lang="zh-CN">
         <head>
           <meta charset="UTF-8">
           <meta name="viewport" content="width=device-width, initial-scale=1.0">
           <title>${server.name} - ${sys.site_title}</title>
           ${sys.custom_head || ''}
-          <style>
-            body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background-color: #f4f5f7; color: #333; margin: 0; padding: 0; font-variant-numeric: tabular-nums; }
-            ${themeStyles}
-            .stat-label { color: #888; margin-bottom: 5px; font-size: 12px; }
-            .stat-val { font-weight: bold; font-size: 14px; color: inherit; }
-            .header-card .stat-label { color: inherit; opacity: 0.7; }
-            .theme2 .stat-label, .theme5 .stat-label, .theme4 .stat-label, .theme8 .stat-label { color: rgba(255,255,255,0.6); }
-            .theme2 .stat-val, .theme5 .stat-val, .theme4 .stat-val, .theme8 .stat-val { color: #fff; }
-            .chart-full canvas { max-height: 250px !important; }
-            .detail-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(350px, 1fr)); gap: 20px; margin-bottom: 30px; }
-          </style>
+          <style>${themeStyles}</style>
         </head>
         <body class="${sys.theme || 'theme1'}">
           <script>window.__NUM_ANIM__ = ${sys.num_anim !== 'false'};</script>
-          <div class="container" style="max-width: 1200px; margin: 0 auto; padding: 20px;">
+          ${navigationHtml(sys.admin_path, 'overview', sys.show_admin_btn === 'true')}
+          <main class="workspace" id="workspace"><div class="container">
             <div style="margin-bottom: 20px;">
               <a href="/" style="color: #3b82f6; text-decoration: none; font-weight: bold; font-size: 16px; display:inline-flex; align-items:center;">← 返回大盘</a>
             </div>
@@ -2447,7 +2385,7 @@ rm -f /tmp/cf_install.sh
               <div style="font-size: 24px; font-weight: bold; margin-bottom: 20px; display: flex; align-items: center;">
                 ${flagHtml} ${server.name} ${statusHtml}
               </div>
-              <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 20px;">
+              <div class="detail-facts">
                 <div><div class="stat-label">运行时间</div><div class="stat-val" id="d-uptime">${server.uptime || '-'}</div></div>
                 <div><div class="stat-label">架构</div><div class="stat-val" id="d-arch">${server.arch || '-'}</div></div>
                 <div><div class="stat-label">系统</div><div class="stat-val" id="d-os">${server.os || '-'}</div></div>
@@ -2459,12 +2397,13 @@ rm -f /tmp/cf_install.sh
               </div>
             </div>
 
+            <div class="data-notice"><span id="chart-status" role="status">正在读取监控数据…</span><button class="ui-button" onclick="fetchData()">刷新数据</button></div>
             <div class="detail-grid">
               <div class="chart-card" style="padding: 20px; border-radius: 12px; position: relative;">
                  <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px;">
                    <span class="card-title" style="font-weight:bold;">CPU</span><span id="txt-cpu" class="stat-val" style="font-weight:bold;"><span data-tk="d:cpu" data-tk-kind="pct" data-tk-dec="2" data-tk-val="${parseFloat(server.cpu || 0)}">${server.cpu || '0'}</span>%</span>
                  </div>
-                 <div style="height: 180px;"><canvas id="chart-cpu"></canvas></div>
+                 <div style="height: 180px;"><canvas id="chart-cpu" role="img" aria-label="CPU 使用率历史">CPU 使用率历史，当前值见上方指标。</canvas></div>
               </div>
               
               <div class="chart-card" style="padding: 20px; border-radius: 12px; position: relative;">
@@ -2472,7 +2411,7 @@ rm -f /tmp/cf_install.sh
                    <span class="card-title" style="font-weight:bold;">内存</span><span id="txt-ram" class="stat-val" style="font-weight:bold;"><span data-tk="d:ram" data-tk-kind="pct" data-tk-dec="2" data-tk-val="${parseFloat(server.ram || 0)}">${server.ram || '0'}</span>%</span>
                  </div>
                  <div style="font-size: 12px; color: #888; position: absolute; top: 45px; left: 20px;">Swap: <span data-tk="d:swapused" data-tk-kind="bytes" data-tk-val="${dSwapUsedBytes}">${formatBytes(server.swap_used * 1048576)}</span> / <span data-tk="d:swaptotal" data-tk-kind="bytes" data-tk-val="${dSwapTotalBytes}">${formatBytes(server.swap_total * 1048576)}</span></div>
-                 <div style="height: 180px;"><canvas id="chart-ram"></canvas></div>
+                 <div style="height: 180px;"><canvas id="chart-ram" role="img" aria-label="内存使用率历史">内存使用率历史，当前值见上方指标。</canvas></div>
               </div>
 
               <div class="chart-card" style="padding: 20px; border-radius: 12px; position: relative;">
@@ -2489,35 +2428,36 @@ rm -f /tmp/cf_install.sh
                  <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px;">
                    <span class="card-title" style="font-weight:bold;">进程数</span><span id="txt-proc" class="stat-val" style="font-weight:bold;"><span data-tk="d:proc" data-tk-kind="int" data-tk-val="${parseFloat(server.processes || 0)}">${server.processes || '0'}</span></span>
                  </div>
-                 <div style="height: 180px;"><canvas id="chart-proc"></canvas></div>
+                 <div style="height: 180px;"><canvas id="chart-proc" role="img" aria-label="进程数量历史">进程数量历史，当前值见上方指标。</canvas></div>
               </div>
 
               <div class="chart-card" style="padding: 20px; border-radius: 12px; position: relative;">
                  <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px;">
                    <span class="card-title" style="font-weight:bold;">网络速度</span><span class="stat-val" style="font-weight:bold;"><span style="color:#10b981;">↓</span> <span id="txt-net-in" data-tk="d:nin" data-tk-kind="bps" data-tk-val="${parseFloat(server.net_in_speed || 0)}">${formatBytes(server.net_in_speed || 0)}/s</span> | <span style="color:#3b82f6;">↑</span> <span id="txt-net-out" data-tk="d:nout" data-tk-kind="bps" data-tk-val="${parseFloat(server.net_out_speed || 0)}">${formatBytes(server.net_out_speed || 0)}/s</span></span>
                  </div>
-                 <div style="height: 180px;"><canvas id="chart-net"></canvas></div>
+                 <div style="height: 180px;"><canvas id="chart-net" role="img" aria-label="上传和下载速度历史">上传和下载速度历史，当前值见上方指标。</canvas></div>
               </div>
 
               <div class="chart-card" style="padding: 20px; border-radius: 12px; position: relative;">
                  <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px;">
                    <span class="card-title" style="font-weight:bold;">TCP / UDP</span><span class="stat-val" style="font-weight:bold;">TCP <span id="txt-tcp" data-tk="d:tcp" data-tk-kind="int" data-tk-val="${parseFloat(server.tcp_conn || 0)}">${server.tcp_conn || '0'}</span> | UDP <span id="txt-udp" data-tk="d:udp" data-tk-kind="int" data-tk-val="${parseFloat(server.udp_conn || 0)}">${server.udp_conn || '0'}</span></span>
                  </div>
-                 <div style="height: 180px;"><canvas id="chart-conn"></canvas></div>
+                 <div style="height: 180px;"><canvas id="chart-conn" role="img" aria-label="TCP 与 UDP 连接历史">TCP 与 UDP 连接历史，当前值见上方指标。</canvas></div>
               </div>
 
               <div class="chart-card chart-full" style="padding: 20px; border-radius: 12px; position: relative; grid-column: 1 / -1;">
                  <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px;">
                    <span class="card-title" style="font-weight:bold;">三网延迟 (ms)</span>
                  </div>
-                 <div style="height: 250px;"><canvas id="chart-ping"></canvas></div>
+                 <div style="height: 250px;"><canvas id="chart-ping" role="img" aria-label="各运营商延迟历史">各运营商延迟历史，当前值见上方指标。</canvas></div>
               </div>
             </div>
             
             ${getFooterHtml(sys)}
           </div>
 
-          <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+          </main><script>${UI_CLIENT_JS}</script>
+          <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.8/dist/chart.umd.min.js"></script>
           <script>${NUM_TICKER_JS}</script>
           <script>
             const serverId = "${idParam}";
@@ -2555,7 +2495,7 @@ rm -f /tmp/cf_install.sh
                 options: {
                   responsive: true, maintainAspectRatio: false, animation: { duration: 0 }, interaction: { mode: 'index', intersect: false },
                   plugins: {
-                    legend: { display: false },
+                    legend: { display: !!label2, labels: { color: fontColor, usePointStyle: true } },
                     tooltip: { callbacks: { label: function(context) { let l = context.dataset.label || ''; if (l) l += ': '; if (context.parsed.y !== null) l += isSpeed ? formatBytesJs(context.parsed.y) + '/s' : context.parsed.y; return l; } } }
                   },
                   scales: {
@@ -2600,6 +2540,7 @@ rm -f /tmp/cf_install.sh
             }
 
             document.addEventListener('DOMContentLoaded', () => {
+               if (!window.Chart) { document.getElementById('chart-status').textContent = '图表资源加载失败，请刷新页面；当前指标仍可查看。'; return; }
                charts.cpu = initChart('chart-cpu', 'CPU (%)', null, 'rgba(59, 130, 246, 1)');
                charts.ram = initChart('chart-ram', '内存 (%)', null, 'rgba(16, 185, 129, 1)');
                charts.proc = initChart('chart-proc', '进程数', null, 'rgba(139, 92, 246, 1)');
@@ -2613,8 +2554,9 @@ rm -f /tmp/cf_install.sh
             async function fetchData() {
                try {
                   const res = await fetch('/api/server?id=' + serverId);
-                  if (!res.ok) return;
+                  if (!res.ok) throw new Error('数据读取失败');
                   const data = await res.json();
+                  document.getElementById('chart-status').textContent = '已更新 ' + new Date().toLocaleTimeString('zh-CN') + ' · 每 4 秒刷新';
                   
                   document.getElementById('d-uptime').innerText = data.uptime;
                   document.getElementById('d-os').innerText = data.os;
@@ -2652,9 +2594,9 @@ rm -f /tmp/cf_install.sh
                      updateChart(charts.proc, labels, [history.proc]);
                      updateChart(charts.net, labels, [history.net_in, history.net_out]);
                      updateChart(charts.conn, labels, [history.tcp, history.udp]);
-                     updateChart(charts.ping, labels, [history.ping_ct, history.ping_cu, history.ping_cm, history.ping_bd]);
-                  }
-               } catch (e) {}
+                     updateChart(charts.ping, labels, [history.ping_ct, history.ping_cu, history.ping_cm, history.ping_bd].map(values => (values || []).map(value => Number(value) > 0 ? Number(value) : null)));
+                  } else { document.getElementById('chart-status').textContent = '暂无历史数据，等待探针上报；下方显示当前指标。'; }
+               } catch (e) { document.getElementById('chart-status').textContent = '刷新失败，已保留上次数据，请稍后重试。'; }
             }
 
             function updateChart(chart, labels, datasetsData) {
@@ -2757,18 +2699,19 @@ rm -f /tmp/cf_install.sh
       let rankHtmlServer = `<span id="ajax-rank-server" style="font-size:12px;color:#f59e0b;font-weight:bold;margin-left:5px;" title="全网排名">(加载排名...)</span>`;
       let rankHtmlAsset = `<span id="ajax-rank-asset" style="font-size:12px;color:#f59e0b;font-weight:bold;margin-left:5px;" title="全网排名">(加载排名...)</span>`;
 
-      let filterTagsHtml = `<span class="filter-tag" data-code="all" onclick="setFilter('all')">全部 <span data-tk="g:servers" data-tk-kind="int" data-tk-val="${visibleServersCount}">${visibleServersCount}</span></span>`;
+      let filterTagsHtml = `<button type="button" class="filter-tag" data-code="all" onclick="setFilter('all')">全部 <span data-tk="g:servers" data-tk-kind="int" data-tk-val="${visibleServersCount}">${visibleServersCount}</span></button>`;
       for (const [code, count] of Object.entries(countryStats)) {
           const lowerCode = code.toLowerCase();
           const flagCode = lowerCode === 'tw' ? 'cn' : lowerCode; // 仅替换旗帜图片为五星红旗
-          filterTagsHtml += `<span class="filter-tag" data-code="${lowerCode}" onclick="setFilter('${lowerCode}')"><img src="https://flagcdn.com/16x12/${flagCode}.png" alt="${code}"> ${code} ${count}</span>`;
+          filterTagsHtml += `<button type="button" class="filter-tag" data-code="${lowerCode}" onclick="setFilter('${lowerCode}')"><img src="https://flagcdn.com/16x12/${flagCode}.png" alt="${code}"> ${code} ${count}</button>`;
       }
 
       let cardContentHtml = ''; let tableBodyHtml = '';
-      const getColor = (ping) => { const p = parseInt(ping); if (p === 0 || isNaN(p)) return '#9ca3af'; if (p < 100) return '#10b981'; if (p < 200) return '#f59e0b'; return '#ef4444'; };
+      const pingValue = (value, online) => { const n = Number(value); return !online ? '离线' : value == null || value === '' || !Number.isFinite(n) || n < 0 ? '未上报' : n === 0 ? '超时' : n + ' ms'; };
+      const getColor = (ping) => { const p = Number(ping); if (!Number.isFinite(p) || p <= 0) return 'var(--ui-muted)'; if (p < 100) return 'var(--ui-good)'; if (p < 200) return '#9b6500'; return 'var(--ui-bad)'; };
 
       if (Object.keys(groups).length === 0) {
-        cardContentHtml = '<p style="text-align:center; width: 100%; color:#888;">暂无公开服务器</p>';
+        cardContentHtml = '<div class="empty-state"><strong>暂无公开节点</strong>添加探针并完成首次上报后，节点会显示在这里。</div>';
       } else {
         for (const [grpName, grpServers] of Object.entries(groups)) {
           cardContentHtml += `<div class="group-header">${grpName}</div><div class="grid-container">`;
@@ -2819,7 +2762,7 @@ rm -f /tmp/cf_install.sh
             if (server.ip_v4 === '1') badgesHtml += `<span class="badge badge-v4">IPv4</span>`;
             if (server.ip_v6 === '1') badgesHtml += `<span class="badge badge-v6">IPv6</span>`;
 
-            const pingHtml = `<div class="ping-box"><span>电信 <span style="color:${getColor(server.ping_ct)}; font-weight:bold;">${server.ping_ct === '0' ? '超时' : server.ping_ct + 'ms'}</span></span><span>联通 <span style="color:${getColor(server.ping_cu)}; font-weight:bold;">${server.ping_cu === '0' ? '超时' : server.ping_cu + 'ms'}</span></span><span>移动 <span style="color:${getColor(server.ping_cm)}; font-weight:bold;">${server.ping_cm === '0' ? '超时' : server.ping_cm + 'ms'}</span></span><span>字节 <span style="color:${getColor(server.ping_bd)}; font-weight:bold;">${server.ping_bd === '0' ? '超时' : server.ping_bd + 'ms'}</span></span></div>`;
+            const pingHtml = '<div class="ping-box"><span class="ping-caption">网络延迟' + (isOnline ? '' : ' · 节点已离线') + '</span>' + [['电信','ping_ct'],['联通','ping_cu'],['移动','ping_cm'],['字节','ping_bd']].map(([label,key]) => `<span>${label}<b style="color:${isOnline ? getColor(server[key]) : 'var(--ui-muted)'}">${pingValue(server[key],isOnline)}</b></span>`).join('') + '</div>';
 
             const ramUsedStr = formatBytes((parseFloat(server.ram_used || 0) * 1048576).toString());
             const ramTotalStr = formatBytes((parseFloat(server.ram_total || 0) * 1048576).toString());
@@ -2834,12 +2777,13 @@ rm -f /tmp/cf_install.sh
             const tkp = `data-tk-kind="pct" data-tk-dec="1" data-tk-val="${cpu}"`;
 
             cardContentHtml += `
-              <a href="/?id=${server.id}" class="vps-card" data-id="${server.id}" data-country="${cCode}">
+              <a href="/?id=${server.id}" class="vps-card" data-id="${server.id}" data-country="${cCode}" data-state="${isOnline ? 'online' : 'offline'}" data-search="${escapeHtml(server.name + ' ' + grpName + ' ' + cCode)}">
                 <div class="card-left">
                   <div class="card-title">
                     <div class="status-dot" style="background:${statusColor};"></div>
-                    ${flagHtml} <span style="font-size:15px;" class="card-title-text">${server.name}</span>
+                    ${flagHtml} <span class="card-title-text">${server.name}</span>
                   </div>
+                  <span class="status-label ${isOnline ? '' : 'offline'}">${isOnline ? '在线' : '离线 · 指标为最后一次上报'}</span>
                   ${metaHtml}
                   <div class="card-badges">${badgesHtml}</div>
                   ${pingHtml}
@@ -2878,9 +2822,9 @@ rm -f /tmp/cf_install.sh
             `;
 
             tableBodyHtml += `
-              <tr onclick="window.location.href='/?id=${server.id}'" style="cursor:pointer;" data-id="${server.id}" data-country="${cCode}">
-                <td style="text-align:center;"><div class="status-dot" style="background:${statusColor}; display:inline-block; margin:0;"></div></td>
-                <td><b>${server.name}</b></td>
+              <tr onclick="window.location.href='/?id=${server.id}'" style="cursor:pointer;" data-id="${server.id}" data-country="${cCode}" data-state="${isOnline ? 'online' : 'offline'}" data-search="${escapeHtml(server.name + ' ' + grpName + ' ' + cCode)}">
+                <td style="text-align:center;"><span class="status-label ${isOnline ? '' : 'offline'}"><i class="status-dot" style="background:${statusColor}"></i>${isOnline ? '在线' : '离线'}</span></td>
+                <td><a href="/?id=${server.id}"><b>${server.name}</b></a></td>
                 <td>${flagHtml}</td>
                 <td><span class="os-text">${server.os || '-'} / ${server.arch || '-'} / ${server.virt || '-'}</span></td>
                 <td style="min-width:100px;">
@@ -2913,7 +2857,7 @@ rm -f /tmp/cf_install.sh
       }
 
       const html = `<!DOCTYPE html>
-      <html>
+      <html lang="zh-CN">
       <head>
         <meta charset="UTF-8">
         <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -2921,58 +2865,19 @@ rm -f /tmp/cf_install.sh
         <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin=""/>
         <script id="map-data" type="application/json">${JSON.stringify(countryStats)}</script>
         ${sys.custom_head || ''}
-        <style>
-          body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background-color: #f4f5f7; color: #333; margin: 0; padding: 20px; font-variant-numeric: tabular-nums; }
-          .container { max-width: 1200px; margin: 0 auto; }
-          
-          .group-header { font-size: 18px; font-weight: 600; color: #444; margin: 25px 0 15px 5px; border-left: 4px solid #3b82f6; padding-left: 10px; }
-          .grid-container { display: grid; grid-template-columns: repeat(auto-fill, minmax(480px, 1fr)); gap: 15px; }
-          
-          .vps-card { display: flex; justify-content: space-between; align-items: stretch; background: white; padding: 18px; border-radius: 12px; box-shadow: 0 2px 8px rgba(0,0,0,0.04); text-decoration: none; color: inherit; border: 1px solid transparent; transition: all 0.2s ease; }
-          .vps-card:hover { border-color: #e5e7eb; transform: translateY(-2px); box-shadow: 0 8px 15px rgba(0,0,0,0.08); }
-          .card-left { flex: 0 0 180px; display: flex; flex-direction: column; justify-content: center; }
-          .card-title { display: flex; align-items: center; margin-bottom: 4px; }
-          .card-title-text { font-weight: 600; }
-          .status-dot { width: 8px; height: 8px; border-radius: 50%; margin-right: 8px; flex-shrink:0; }
-          .card-meta { font-size: 12px; color: #6b7280; margin-bottom: 3px; }
-          .card-badges { margin-top: 10px; display: flex; gap: 5px; flex-wrap: wrap; }
-          .badge { padding: 2px 6px; border-radius: 4px; font-size: 10px; font-weight: 600; color: white; }
-          .badge-bw { background: #3b82f6; } .badge-tf { background: #10b981; } .badge-v4 { background: #a855f7; } .badge-v6 { background: #ec4899; }
-          
-          .header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 30px; }
-          .admin-btn { padding: 8px 16px; background: #3b82f6; color: white; text-decoration: none; border-radius: 6px; font-size: 14px; font-weight:bold; }
-          
-          /* 排行榜 Modal CSS */
-          .modal { display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.5); z-index: 1000; overflow-y: auto; backdrop-filter: blur(4px); }
-          .modal-content { background: white; padding: 20px; border-radius: 12px; margin: 40px auto; position: relative; max-height: 85vh; overflow-y: auto; box-sizing: border-box; box-shadow: 0 10px 25px rgba(0,0,0,0.2); }
-          .theme2 .modal-content, .theme5 .modal-content, .theme4 .modal-content, .theme8 .modal-content, .theme6 .modal-content { background: #161b22; color: #c9d1d9; border: 1px solid #30363d; }
-          
-          /* 上下两行自适应 Grid CSS */
-          .g-val { font-size: 22px; font-weight: bold; color: #111; margin: 8px 0; line-height: 1.2; word-break: break-word; white-space: normal; }
-          .g-label { font-size: 13px; color: #666; white-space: normal; line-height: 1.4; }
-          .g-sub { font-size: 12px; color: #999; white-space: normal; line-height: 1.4; }
-          
-          @media (max-width: 800px) { 
-            .grid-container { grid-template-columns: 1fr; } .vps-card { flex-direction: column; } .card-right { padding-left: 0; border-left: none; border-top: 1px solid #f0f0f0; margin-top: 15px; padding-top: 15px; } .header { flex-direction: column; align-items: flex-start; gap: 15px;} .header-right { width:100%; justify-content: space-between;} 
-            .stats-row { flex-direction: column; gap: 15px; } 
-            .stats-row .g-item { border-right: none !important; border-bottom: 1px dashed rgba(150,150,150,0.2); padding-bottom: 15px; } 
-            .stats-row .g-item:last-child { border-bottom: none; padding-bottom: 0; }
-            .stats-row.bottom-row { border-top: none; padding-top: 0; }
-          }
-          
-          ${themeStyles}
-        </style>
+        <style>${themeStyles}</style>
       </head>
       <body class="${sys.theme || 'theme1'}">
         <script>window.__srvNow = ${now}; window.__pageAt = Date.now(); window.__NUM_ANIM__ = ${sys.num_anim !== 'false'};</script>
-        <div class="container" id="app-container">
+        ${navigationHtml(sys.admin_path, 'overview', sys.show_admin_btn === 'true')}
+        <main class="workspace" id="workspace"><div class="container" id="app-container">
           
           <div class="header" style="flex-wrap: wrap; gap: 15px;">
-            <h1 style="margin:0;">${sys.site_title}</h1>
+            <div><h1>${sys.site_title}</h1><p class="section-caption">掌握节点状态，快速定位资源与网络异常。</p></div>
             
-            <div style="display: flex; align-items: center; gap: 15px; flex-wrap: wrap;">
+            <div class="header-actions">
               <div class="view-controls">
-                <button class="toggle-btn" onclick="openRankModal()">🏆 Gossip 全网排行</button>
+                <button class="toggle-btn" onclick="openRankModal()">全网排行</button>
                 <button class="toggle-btn active" id="btn-card" onclick="switchView('card')">
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"></rect><rect x="14" y="3" width="7" height="7"></rect><rect x="14" y="14" width="7" height="7"></rect><rect x="3" y="14" width="7" height="7"></rect></svg> 卡片
                 </button>
@@ -2983,47 +2888,42 @@ rm -f /tmp/cf_install.sh
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="3 6 9 3 15 6 21 3 21 18 15 21 9 18 3 21"></polygon><line x1="9" y1="3" x2="9" y2="21"></line><line x1="15" y1="3" x2="15" y2="21"></line></svg> 地图
                 </button>
               </div>
-              ${sys.show_admin_btn === 'true' ? `<a href="${sys.admin_path}" class="admin-btn">${sys.admin_title}</a>` : ''}
+
             </div>
           </div>
 
+          <div class="global-stats" id="ajax-stats">
+            <div class="stats-row primary-row">
+              <div class="g-item">
+                <div class="g-label">监控节点</div>
+                <div class="g-val"><span data-tk="g:servers" data-tk-kind="int" data-tk-val="${visibleServersCount}">${visibleServersCount}</span><span class="metric-unit">台</span></div>
+                <div class="g-sub"><span class="status-label">在线 <span data-tk="g:online" data-tk-kind="int" data-tk-val="${globalOnline}">${globalOnline}</span></span> / <span class="status-label offline">离线 <span data-tk="g:offline" data-tk-kind="int" data-tk-val="${globalOffline}">${globalOffline}</span></span></div>
+              </div>
+              <div class="g-item">
+                <div class="g-label">实时网速</div>
+                <div class="g-val metric-pair"><span><small>下行</small> <span data-tk="g:nin" data-tk-kind="bps" data-tk-val="${globalSpeedIn}">${formatBytes(globalSpeedIn)}/s</span></span><span><small>上行</small> <span data-tk="g:nout" data-tk-kind="bps" data-tk-val="${globalSpeedOut}">${formatBytes(globalSpeedOut)}/s</span></span></div>
+              </div>
+              <div class="g-item">
+                <div class="g-label">节点流量${sys.auto_reset_traffic === 'true' ? '（按期）' : '（累计）'}</div>
+                <div class="g-val metric-pair"><span><small>接收</small> <span data-tk="g:rx" data-tk-kind="bytes" data-tk-mode="mono" data-tk-val="${globalNetRx}">${formatBytes(globalNetRx)}</span></span><span><small>发送</small> <span data-tk="g:tx" data-tk-kind="bytes" data-tk-mode="mono" data-tk-val="${globalNetTx}">${formatBytes(globalNetTx)}</span></span></div>
+              </div>
+            </div>
+            <details class="asset-details" id="asset-details"><summary>资产与全网排行</summary><div class="stats-row">
+              <div class="g-item"><div class="g-label">节点资产 (${sys.asset_currency || '元'})</div><div class="g-val"><span data-tk="g:asset" data-tk-kind="money" data-tk-dec="2" data-tk-val="${visibleAsset}">${visibleAsset.toFixed(2)}</span><span class="metric-unit">总值</span> / <span data-tk="g:remasset" data-tk-kind="money" data-tk-dec="2" data-tk-val="${visibleRemAsset}">${visibleRemAsset.toFixed(2)}</span><span class="metric-unit">剩余</span></div><div class="g-sub">${rankHtmlAsset}</div></div>
+              <div class="g-item"><div class="g-label">全网节点 (Gossip)</div><div class="g-val"><span id="ajax-global-servers" data-tk="g:gservers" data-tk-kind="int" data-tk-val="0">0</span><span class="metric-unit">台</span><button class="ui-button" onclick="openRankModal()">排名详情</button></div><div class="g-sub">全网资产 <span id="ajax-global-assets" data-tk="g:gassets" data-tk-kind="money" data-tk-dec="2" data-tk-val="0">0.00</span> ${sys.asset_currency || '元'} ${rankHtmlServer}</div></div>
+            </div></details>
+          </div>
+
+          <div class="node-tools">
+            <label class="search-field" for="node-search">查找节点<input id="node-search" type="search" placeholder="搜索名称、分组或地区" oninput="applyFilter()"></label>
+            <label for="node-status">在线状态<select id="node-status" onchange="applyFilter()"><option value="all">全部状态</option><option value="online">仅在线</option><option value="offline">仅离线</option></select></label>
+          </div>
           <div class="filter-bar" id="ajax-filters">
             ${filterTagsHtml}
           </div>
 
-          <div class="global-stats" id="ajax-stats">
-            <div class="stats-row top-row">
-              <div class="g-item">
-                <div class="g-label">本机服务器总数</div>
-                <div class="g-val"><span data-tk="g:servers" data-tk-kind="int" data-tk-val="${visibleServersCount}">${visibleServersCount}</span> ${rankHtmlServer}</div>
-                <div class="g-sub">在线 <span style="color:#10b981"><span data-tk="g:online" data-tk-kind="int" data-tk-val="${globalOnline}">${globalOnline}</span></span> | 离线 <span style="color:#ef4444"><span data-tk="g:offline" data-tk-kind="int" data-tk-val="${globalOffline}">${globalOffline}</span></span></div>
-              </div>
-              
-              <div class="g-item" style="border-left: 3px solid #f59e0b; padding-left:15px; border-radius: 0;">
-                <div class="g-label">🌐 全网节点汇总 (Gossip)</div>
-                <div class="g-val"><span id="ajax-global-servers" data-tk="g:gservers" data-tk-kind="int" data-tk-val="0">0</span> 台 <button class="toggle-btn" style="display:inline-flex; font-size:12px; padding:2px 8px; margin-left:5px; vertical-align:middle;" onclick="openRankModal()">🏆 排名详情</button></div>
-                <div class="g-sub">全网总资产: <span id="ajax-global-assets" data-tk="g:gassets" data-tk-kind="money" data-tk-dec="2" data-tk-val="0">0.00</span> ${sys.asset_currency || '元'}</div>
-              </div>
-
-              <div class="g-item">
-                <div class="g-label">本机可见数字资产 (${sys.asset_currency || '元'})</div>
-                <div class="g-val"><span data-tk="g:asset" data-tk-kind="money" data-tk-dec="2" data-tk-val="${visibleAsset}">${visibleAsset.toFixed(2)}</span> <span style="font-size:16px;color:#888;">总</span> | <span data-tk="g:remasset" data-tk-kind="money" data-tk-dec="2" data-tk-val="${visibleRemAsset}">${visibleRemAsset.toFixed(2)}</span> <span style="font-size:16px;color:#888;">余</span> ${rankHtmlAsset}</div>
-              </div>
-            </div>
-            
-            <div class="stats-row bottom-row">
-              <div class="g-item">
-                <div class="g-label">实时网速 (入 | 出)</div>
-                <div class="g-val"><span style="color:#10b981">↓</span> <span data-tk="g:nin" data-tk-kind="bps" data-tk-val="${globalSpeedIn}">${formatBytes(globalSpeedIn)}/s</span> | <span style="color:#3b82f6">↑</span> <span data-tk="g:nout" data-tk-kind="bps" data-tk-val="${globalSpeedOut}">${formatBytes(globalSpeedOut)}/s</span></div>
-              </div>
-
-              <div class="g-item">
-                <div class="g-label">本机流量 (入 | 出) ${sys.auto_reset_traffic === 'true' ? '<span style="font-size:10px; color:#c2410c;">(按期)</span>' : ''}</div>
-                <div class="g-val"><span data-tk="g:rx" data-tk-kind="bytes" data-tk-mode="mono" data-tk-val="${globalNetRx}">${formatBytes(globalNetRx)}</span> | <span data-tk="g:tx" data-tk-kind="bytes" data-tk-mode="mono" data-tk-val="${globalNetTx}">${formatBytes(globalNetTx)}</span></div>
-              </div>
-            </div>
-          </div>
-
+          <p class="results-meta" id="results-meta" role="status"></p>
+          <div class="empty-state" id="filter-empty" hidden><strong>没有匹配的节点</strong>请调整名称、地区或在线状态筛选。<br><button class="ui-button" onclick="document.getElementById('node-search').value='';document.getElementById('node-status').value='all';setFilter('all')">清除筛选</button></div>
           <div id="view-card" class="view-panel active">
              <div id="ajax-cards">${cardContentHtml}</div>
           </div>
@@ -3042,6 +2942,7 @@ rm -f /tmp/cf_install.sh
           </div>
 
           <div id="view-map" class="view-panel">
+            <div class="data-notice"><span id="map-status" role="status">正在加载地区分布…</span><button id="map-retry" class="ui-button" onclick="initMap()" hidden>重新加载地图</button></div>
             <div id="map-container"></div>
           </div>
           
@@ -3086,7 +2987,8 @@ rm -f /tmp/cf_install.sh
           ` : ''}
           
           ${getFooterHtml(sys)}
-        </div>
+          <script>${UI_CLIENT_JS}</script>
+        </div></main>
 
         <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
         <script>${NUM_TICKER_JS}</script>
@@ -3193,7 +3095,9 @@ rm -f /tmp/cf_install.sh
 
           function switchView(viewName) {
             document.querySelectorAll('.toggle-btn').forEach(btn => btn.classList.remove('active'));
+            if (!['card','table','map'].includes(viewName)) viewName = 'card';
             document.getElementById('btn-' + viewName).classList.add('active');
+            document.querySelectorAll('[id^=btn-].toggle-btn').forEach(btn => btn.setAttribute('aria-pressed', btn.id === 'btn-' + viewName));
             
             document.querySelectorAll('.view-panel').forEach(panel => panel.classList.remove('active'));
             document.getElementById('view-' + viewName).classList.add('active');
@@ -3202,8 +3106,9 @@ rm -f /tmp/cf_install.sh
 
             if (viewName === 'map') {
               if (!mapInitialized) { initMap(); mapInitialized = true; } 
-              else { window.myMap.invalidateSize(); }
+              else if (window.myMap) { window.myMap.invalidateSize(); }
             }
+            applyFilter();
           }
 
           function setFilter(code) {
@@ -3211,25 +3116,26 @@ rm -f /tmp/cf_install.sh
           }
 
           function applyFilter() {
-              if(!window.currentFilter) window.currentFilter = 'all';
+              const query = (document.getElementById('node-search').value || '').trim().toLowerCase();
+              const status = document.getElementById('node-status').value;
               document.querySelectorAll('.filter-tag').forEach(el => {
-                  if (el.dataset.code === window.currentFilter) el.classList.add('active'); else el.classList.remove('active');
+                  const selected = el.dataset.code === window.currentFilter;
+                  el.classList.toggle('active', selected); el.setAttribute('aria-pressed', selected);
               });
-              document.querySelectorAll('.vps-card').forEach(el => {
-                  if (window.currentFilter === 'all' || el.dataset.country === window.currentFilter) el.style.display = 'flex';
-                  else el.style.display = 'none';
-              });
-              document.querySelectorAll('#ajax-table tr').forEach(el => {
-                  if (window.currentFilter === 'all' || el.dataset.country === window.currentFilter) el.style.display = '';
-                  else el.style.display = 'none';
+              let count = 0;
+              document.querySelectorAll('.vps-card, #ajax-table tr[data-id]').forEach(el => {
+                  const visible = (window.currentFilter === 'all' || el.dataset.country === window.currentFilter)
+                    && (status === 'all' || el.dataset.state === status)
+                    && (el.dataset.search || '').toLowerCase().includes(query);
+                  el.hidden = !visible;
+                  if (visible && el.classList.contains('vps-card')) count++;
               });
               document.querySelectorAll('.group-header').forEach(header => {
                   const grid = header.nextElementSibling;
-                  if (grid && grid.classList.contains('grid-container')) {
-                      const visibleCards = Array.from(grid.querySelectorAll('.vps-card')).filter(el => el.style.display !== 'none');
-                      header.style.display = visibleCards.length > 0 ? 'block' : 'none';
-                  }
+                  header.hidden = grid && !Array.from(grid.querySelectorAll('.vps-card')).some(el => !el.hidden);
               });
+              document.getElementById('results-meta').textContent = '显示 ' + count + ' 个节点' + (document.getElementById('view-map').classList.contains('active') ? ' · 地图展示所有地区分布' : ' · 每 4 秒刷新');
+              document.getElementById('filter-empty').hidden = count > 0 || !document.querySelector('.vps-card');
           }
 
           let markersLayer; let geoJsonLayer; let worldGeoJson = null; let currentMapDataStr = "";
@@ -3240,12 +3146,21 @@ rm -f /tmp/cf_install.sh
           const iso2To3 = { "US":"USA","CN":"CHN","JP":"JPN","HK":"HKG","SG":"SGP","KR":"KOR","DE":"DEU","GB":"GBR", "NL":"NLD","FR":"FRA","CA":"CAN","AU":"AUS","IN":"IND","BR":"BRA","RU":"RUS","ZA":"ZAF", "TW":"TWN","IT":"ITA","SE":"SWE","CH":"CHE","ES":"ESP","PL":"POL","FI":"FIN","NO":"NOR", "DK":"DNK","IE":"IRL","AT":"AUT","TR":"TUR","AE":"ARE","MY":"MYS","TH":"THA","VN":"VNM", "PH":"PHL","ID":"IDN" };
 
           async function initMap() {
-            window.myMap = L.map('map-container', { zoomControl: true, attributionControl: false, minZoom: 1 }).setView([30, 10], 2);
+            document.getElementById('map-status').textContent = '正在加载地区分布…';
+            document.getElementById('map-retry').hidden = true;
             try {
+                if (!window.L) throw new Error('地图组件未加载');
+                if (!window.myMap) window.myMap = L.map('map-container', { zoomControl: true, attributionControl: false, minZoom: 1 }).setView([30, 10], 2);
                 const res = await fetch('https://cdn.jsdelivr.net/gh/johan/world.geo.json@master/countries.geo.json');
+                if (!res.ok) throw new Error('地图数据读取失败');
                 worldGeoJson = await res.json();
+                currentMapDataStr = '';
                 drawMarkers();
-            } catch (e) {}
+                document.getElementById('map-status').textContent = '展示所有公开节点的地区分布';
+            } catch (e) {
+                document.getElementById('map-status').textContent = '地图加载失败，卡片和表格仍可使用。';
+                document.getElementById('map-retry').hidden = false;
+            }
           }
 
           function drawMarkers() {
@@ -3304,7 +3219,9 @@ rm -f /tmp/cf_install.sh
               const parser = new DOMParser();
               const newDoc = parser.parseFromString(htmlText, 'text/html');
               
+              const assetsOpen = document.getElementById('asset-details').open;
               patchContainer('ajax-stats', newDoc.getElementById('ajax-stats'));
+              document.getElementById('asset-details').open = assetsOpen;
               patchContainer('ajax-cards', newDoc.getElementById('ajax-cards'));
               patchContainer('ajax-table', newDoc.getElementById('ajax-table'));
               patchContainer('ajax-filters', newDoc.getElementById('ajax-filters'));
