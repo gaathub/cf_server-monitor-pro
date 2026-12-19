@@ -49,11 +49,13 @@ func TestInstallerLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
 		if _, err := os.Stat("/etc/alpine-release"); err == nil {
-			exec.Command("rc-service", "cfmon-term", "stop").Run()
-			exec.Command("rc-service", "cf-probe", "stop").Run()
+			exec.CommandContext(ctx, "rc-service", "cfmon-term", "stop").Run()
+			exec.CommandContext(ctx, "rc-service", "cf-probe", "stop").Run()
 		} else {
-			exec.Command("systemctl", "stop", "cf-probe", "cfmon-term").Run()
+			exec.CommandContext(ctx, "systemctl", "stop", "cf-probe", "cfmon-term").Run()
 		}
 	})
 	var reports atomic.Int64
