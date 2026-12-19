@@ -87,7 +87,8 @@ jobs:
             trap 'docker rm -f "$container" >/dev/null 2>&1 || true' EXIT
             if [ "$distro" != alpine ]; then
               for attempt in $(seq 1 30); do
-                if docker exec "$container" test -d /run/systemd/system; then break; fi
+                state=$(docker exec "$container" systemctl is-system-running 2>/dev/null || true)
+                if [ "$state" = running ] || [ "$state" = degraded ]; then break; fi
                 sleep 1
               done
             fi

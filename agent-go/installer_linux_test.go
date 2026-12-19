@@ -102,12 +102,29 @@ func TestInstallerLifecycle(t *testing.T) {
 	})
 	server := httptest.NewTLSServer(mux)
 	defer server.Close()
-	directory := t.TempDir()
+	// systemd 启动阶段的 tmpfiles 可能清理 /tmp；fixture 和生产暂存均使用私有目录。
+	if err := os.MkdirAll("/var/lib/cfmonitor-ci", 0700); err != nil {
+		t.Fatal(err)
+	}
+	directory, err := os.MkdirTemp("/var/lib/cfmonitor-ci", "fixture-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(directory) })
 	cert := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
 	ca := filepath.Join(directory, "ca.pem")
 	if err := os.WriteFile(ca, cert, 0600); err != nil {
 		t.Fatal(err)
 	}
+	// 只信任本隔离容器中的测试 CA，不绕过 curl 或 Agent 的证书验证。
+	trusted := filepath.Join("/usr/local/share/ca-certificates", filepath.Base(directory)+".crt")
+	if err := os.WriteFile(trusted, cert, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if output, err := exec.Command("update-ca-certificates").CombinedOutput(); err != nil {
+		t.Fatal(string(output))
+	}
+	t.Cleanup(func() { os.Remove(trusted); exec.Command("update-ca-certificates").Run() })
 	config, _ := json.Marshal(Config{WorkerURL: server.URL, NodeID: "ci-install", Secret: "ci-only-secret", Token: "ci-only-token", ReportInterval: 2})
 	runInstall := func(binary []byte, input []byte, wrongHash bool) (bool, string) {
 		sum := sha256.Sum256(binary)

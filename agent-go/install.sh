@@ -144,7 +144,9 @@ if ! command -v curl >/dev/null || ! command -v sha256sum >/dev/null || [ ! -s /
   if [ "$MANAGER" = openrc ]; then apk add --no-cache curl ca-certificates coreutils;
   else apt-get update && apt-get install -y --no-install-recommends curl ca-certificates coreutils; fi
 fi
-TMP=$(mktemp -d /tmp/cfmonitor-install.XXXXXXXX)
+mkdir -p /var/lib/cfmonitor
+chmod 700 /var/lib/cfmonitor
+TMP=$(mktemp -d /var/lib/cfmonitor/.install.XXXXXXXX)
 STEP=下载和校验程序
 curl --fail --show-error --silent --location --proto '=https' --proto-redir '=https' --tlsv1.2 \
   --connect-timeout 10 --max-time 180 --retry 2 --max-filesize 33554432 "$DOWNLOAD" -o "$TMP/cfmonitor"
