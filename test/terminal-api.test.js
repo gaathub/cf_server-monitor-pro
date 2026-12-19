@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
+import { trafficUpdate } from '../src/traffic.js';
+import { loadIdentity, authenticate, changeLogin, loginCookie } from '../src/identity.js';
 
 // 执行真实 Worker 路由，仅替换宿主导入和外部 DB/DO。
 const source = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8')
@@ -11,14 +13,15 @@ const source = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8')
 
 function harness({ agent = false, opened = { opened: true } } = {}) {
   const calls = [];
+  const identityRows = new Map();
   const state = { meta: { node: 'node', cols: 80, rows: 24, agentInstance: 'boot-id' }, agent };
   const env = {
     API_SECRET: 'test-password',
     DB: { prepare(sql) { return {
-      bind() { return this; },
-      async first() { return { id: 'node', agent_os: 'debian' }; },
+      bind(...values) { this.args = values; return this; },
+      async first() { return sql.includes('runtime_identity') ? (identityRows.has(this.args[0]) ? { value: identityRows.get(this.args[0]) } : null) : { id: 'node', agent_os: 'debian' }; },
       async all() { return { results: sql.includes('settings') ? [{ key: 'terminal_enabled', value: 'true' }] : [] }; },
-      async run() { return { meta: { changes: 1 } }; },
+      async run() { if (sql.startsWith('INSERT OR IGNORE INTO runtime_identity') && !identityRows.has(this.args[0])) identityRows.set(this.args[0], this.args[1]); return { meta: { changes: 1 } }; },
     }; } },
     TERMINAL: { idFromName: (id) => id, get: () => ({ async fetch(url, init) {
       calls.push({ url, body: init?.body ? JSON.parse(init.body) : null });
@@ -31,8 +34,9 @@ function harness({ agent = false, opened = { opened: true } } = {}) {
   };
   const context = vm.createContext({
     console, URL, Request, Response, TextDecoder, Uint8Array, atob,
+    loadIdentity, authenticate, changeLogin, loginCookie, trafficUpdate,
     dbInitialized: true, crypto: { randomUUID: () => 'created-session' },
-    safeEqual: (a, b) => a === b, issueTerminalTicket: async () => 'test-ticket',
+    issueTerminalTicket: async () => 'test-ticket',
   });
   vm.runInContext(source, context);
   const request = (path, body) => context.worker.fetch(new Request('https://test/api/term/' + path, {

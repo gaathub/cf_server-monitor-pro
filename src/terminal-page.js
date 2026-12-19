@@ -16,7 +16,7 @@ export function terminalPageHtml(config) {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <title>终端 · ${escapeHtml(config.nodeName)}</title>
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@xterm/xterm@6.0.0/css/xterm.css">
+<link rel="stylesheet" href="/terminal-assets/xterm-6.0.0.css">
 <style>
 :root{color-scheme:dark;--bg:#101b2b;--panel:#19283b;--line:#35475d;--text:#e2eaf5;--muted:#aabbd0;--accent:#91b8ff;--green:#75d3a9;--danger:#ff9da0;--warn:#f1c46b}
 
@@ -27,7 +27,7 @@ button,textarea,input{font:inherit}
 button,a{touch-action:manipulation}
 button{cursor:pointer}
 button:focus-visible,a:focus-visible,summary:focus-visible,textarea:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
-#app{height:100%;height:100dvh;display:flex;flex-direction:column;padding-bottom:env(safe-area-inset-bottom)}
+#app{position:fixed;left:0;right:0;top:var(--visible-top,0px);height:var(--visible-height,100dvh);display:flex;flex-direction:column;padding-bottom:env(safe-area-inset-bottom)}
 header{flex:none;background:var(--panel);border-bottom:1px solid var(--line);padding:12px 20px;display:flex;align-items:center;gap:20px}
 .terminal-info{display:flex;align-items:center;gap:10px;min-width:0;flex:1}
 .terminal-info>div{min-width:0}
@@ -45,7 +45,7 @@ button.danger{color:var(--danger)}
 .terminal-more summary{cursor:pointer;list-style:none}
 .terminal-more summary::-webkit-details-marker{display:none}
 .more-menu{position:absolute;right:0;top:48px;width:220px;padding:10px;display:grid;grid-template-columns:1fr 1fr;gap:8px;background:var(--panel);border:1px solid var(--line);border-radius:10px;z-index:30;box-shadow:0 12px 36px #0005}
-main{position:relative;flex:1;min-height:0;padding:14px 16px 0}
+main{position:relative;flex:1;min-height:0;overflow:hidden;padding:14px 16px 0}
 #term{width:100%;height:100%}
 #term .xterm-viewport{background:transparent!important}
 #banner{position:absolute;left:12px;right:12px;top:8px;z-index:20;display:flex;align-items:center;justify-content:space-between;gap:12px;background:#44341f;border:1px solid #9a773d;color:#ffe2a0;padding:10px 12px;border-radius:8px;font-size:12px}
@@ -73,9 +73,23 @@ main{position:relative;flex:1;min-height:0;padding:14px 16px 0}
 .actions .confirm{background:#b92f3a;color:#fff;border-color:#c7464f}
 .output-box{width:min(840px,100%)!important}
 .output-heading{display:flex;align-items:start;justify-content:space-between;gap:16px}
-.output-box textarea{display:block;resize:none;width:100%;height:48dvh;padding:14px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--text);font:13px/1.7 Consolas,monospace;white-space:pre;overflow:auto;user-select:text;-webkit-user-select:text}
+.output-box textarea{display:block;resize:none;width:100%;height:48dvh;max-height:max(96px,calc(var(--visible-height,100dvh) - 260px));padding:14px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--text);font:13px/1.7 Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;overflow:auto;user-select:text;-webkit-user-select:text}
 .output-box label{display:block;font-size:12px;color:var(--muted);margin:0 0 8px}
 #output-status{min-height:20px;margin-top:12px}
+.output-link{display:flex;align-items:center;gap:10px;margin-top:8px}
+.output-link button{flex:1;min-width:0;text-align:left;overflow-wrap:anywhere;white-space:normal;min-height:44px;color:var(--accent)}
+.output-link a{flex:none;min-height:44px;display:flex;align-items:center;color:var(--accent)}
+.modal{top:var(--visible-top,0px);bottom:auto;height:var(--visible-height,100dvh)}
+.modal .box{max-height:calc(var(--visible-height,100dvh) - 24px)}
+.keyboard-open header{padding:6px 10px;gap:4px}
+.keyboard-open .title,.keyboard-open .back-link,.keyboard-open #btn-reconnect{display:none}
+.keyboard-open .terminal-info{flex-basis:auto}
+.keyboard-open .terminal-toolbar{width:auto}
+.keyboard-open .keybar{padding:2px 6px}
+.keyboard-open .keybar button{min-height:44px;padding:4px 8px}
+.keyboard-open .dock{padding:6px}
+.keyboard-open .dock textarea{max-height:72px}
+.keyboard-open #btn-history,.keyboard-open #btn-snippets{display:none}
 .toast{position:fixed;left:50%;bottom:160px;transform:translateX(-50%);z-index:50;max-width:90vw;background:#233650;border:1px solid var(--line);border-radius:8px;padding:10px 16px;font-size:13px;opacity:0;pointer-events:none}
 .toast.show{opacity:1}
 .hidden{display:none!important}
@@ -117,6 +131,7 @@ main{padding:8px 6px 0}
     <div class="terminal-toolbar">
       <a class="back-link" href="${escapeHtml(config.adminPath)}">返回节点</a>
       <button id="btn-copy-output" class="copy-primary" type="button">复制输出</button>
+      <a id="login-again" class="back-link hidden" href="/login">重新登录</a>
       <button id="btn-reconnect" type="button">重连</button>
       <details class="terminal-more"><summary>更多</summary><div class="more-menu">
         <button id="btn-clear" type="button">清屏</button><button id="btn-search" type="button">搜索</button>
@@ -187,8 +202,9 @@ main{padding:8px 6px 0}
   <div class="box output-box">
     <div class="output-heading"><div><h3 id="output-title">复制终端输出</h3><p>这是打开面板时的文字快照；手机可长按选择，刷新后获取新输出。</p></div><button id="btn-output-close" type="button" aria-label="关闭复制面板">关闭</button></div>
     <label for="output-text">终端缓冲区（最多保留 5000 行）</label>
-    <textarea id="output-text" readonly spellcheck="false" wrap="off"></textarea>
+    <textarea id="output-text" readonly spellcheck="false" wrap="soft"></textarea>
     <div class="actions"><button id="btn-output-refresh" type="button">刷新输出</button><button id="btn-output-selection" type="button">复制选区</button><button id="btn-output-all" class="copy-primary" type="button">复制全部</button></div>
+    <div id="output-links" aria-label="识别到的链接，点击复制"></div>
     <p id="output-status" role="status">长按文字选择需要的部分，再点“复制选区”。</p>
   </div>
 </div>
@@ -196,11 +212,11 @@ main{padding:8px 6px 0}
 <script>${UI_CLIENT_JS}</script>
 
 <script>window.__TERM_CONFIG__ = ${cfg};</script>
-<script src="https://cdn.jsdelivr.net/npm/@xterm/xterm@6.0.0/lib/xterm.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.11.0/lib/addon-fit.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/@xterm/addon-web-links@0.12.0/lib/addon-web-links.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/@xterm/addon-search@0.16.0/lib/addon-search.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/@xterm/addon-unicode11@0.9.0/lib/addon-unicode11.js"></script>
+<script src="/terminal-assets/xterm-6.0.0.js"></script>
+<script src="/terminal-assets/fit-0.11.0.js"></script>
+<script src="/terminal-assets/links-0.12.0.js"></script>
+<script src="/terminal-assets/search-0.16.0.js"></script>
+<script src="/terminal-assets/unicode11-0.9.0.js"></script>
 <script src="${escapeHtml(config.adminPath)}/terminal.js"></script>
 </body>
 </html>`;

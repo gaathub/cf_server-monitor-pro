@@ -26,7 +26,7 @@ npx wrangler deploy
 - 「系统设置 → 网页终端」选「开启」；
 - 节点列表点「复制安装」重新复制命令（现在会带终端 token），到 VPS 重跑。
 
-终端 Agent 需要 VPS 上有 Python 3.9+ 与 `python3-venv`（Debian/Ubuntu）或 `py3-pip`（Alpine）。安装脚本会从 Worker 的 `/dl/cfmon-term.tar.gz` 下载离线包，不访问 PyPI。
+Linux 指标与终端改为同一个 Go 静态程序的两个独立进程；VPS 不需要 Python、pip、venv、Node.js 或 Go。安装使用固定版本、HTTPS 和 SHA256，分别创建 cf-probe / cfmon-term 服务。正式下载版本清单尚需验收后显式配置；Actions 仅生成测试 artifacts，不发布正式资产或替换线上下载源。详见 [二进制改造实施跟踪](docs/二进制改造实施跟踪.md)。
 
 > 已有旧探针的节点：重跑新的安装命令即可同时更新指标脚本并安装终端组件；`$3` 为空时会自动跳过终端，只更新指标。
 

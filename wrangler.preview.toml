@@ -23,6 +23,6 @@ class_name = "TerminalRoom"
 tag = "v1"
 new_sqlite_classes = ["PresenceHub", "AgentHub", "TerminalRoom"]
 [[rules]]
-type = "Data"
-globs = ["**/*.tar.gz"]
+type = "Text"
+globs = ["**/agent-go/install.sh", "**/@xterm/**/lib/*.js", "**/@xterm/**/css/*.css", "**/@xterm/**/LICENSE"]
 fallthrough = true

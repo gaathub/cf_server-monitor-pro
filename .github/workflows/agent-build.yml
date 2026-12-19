@@ -1,0 +1,123 @@
+name: 二进制 Agent 构建与验收
+on:
+  push:
+    branches: [codex/binary-agent-install]
+    paths:
+      - 'agent-go/**'
+      - 'src/**'
+      - 'test/**'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - 'wrangler*.toml'
+      - 'scripts/build-agent.mjs'
+      - '.github/workflows/agent-build.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: agent-validation-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  worker:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.10.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm check && pnpm test && pnpm build
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.5'
+          cache-dependency-path: agent-go/go.sum
+      - name: 真实 Linux PTY 与协议回归
+        working-directory: agent-go
+        run: go test -race -count=1 -timeout=120s ./...
+      - name: 编译不依赖 CGO 的固定版本程序
+        working-directory: agent-go
+        env:
+          CGO_ENABLED: '0'
+          GOOS: linux
+          GOARCH: ${{ matrix.arch }}
+        run: |
+          mkdir -p ../artifacts
+          go build -trimpath -ldflags="-s -w -X main.version=${GITHUB_SHA}" -o ../artifacts/cfmonitor-linux-${GOARCH} .
+          go test -c -o ../artifacts/agent-test-${GOARCH}
+          if readelf -l ../artifacts/cfmonitor-linux-${GOARCH} | grep -q INTERP; then
+            echo "错误：程序包含动态加载器"
+            exit 1
+          fi
+      - name: 三种无语言运行环境的发行版自检
+        run: |
+          for image in debian:bookworm-slim ubuntu:24.04 alpine:3.22; do
+            docker run --rm -v "$PWD/artifacts:/work:ro" "$image" /work/cfmonitor-linux-${{ matrix.arch }} self-test
+            docker run --rm -v "$PWD/artifacts:/work:ro" "$image" /work/agent-test-${{ matrix.arch }} -test.v -test.timeout=120s
+          done
+      - name: 六种隔离系统首次安装、重复安装、双握手和失败回滚
+        timeout-minutes: 20
+        run: |
+          set -eu
+          arch=${{ matrix.arch }}
+          for distro in debian ubuntu alpine; do
+            image=cfmonitor-test-$distro
+            if [ "$distro" = alpine ]; then
+              docker build -f agent-go/test-platforms/openrc.Dockerfile -t "$image" .
+            else
+              if [ "$distro" = debian ]; then base=debian:bookworm-slim; else base=ubuntu:24.04; fi
+              docker build --build-arg IMAGE="$base" -f agent-go/test-platforms/systemd.Dockerfile -t "$image" .
+            fi
+            container=$(docker run -d --privileged --cgroupns=host --tmpfs /run --tmpfs /run/lock -v /sys/fs/cgroup:/sys/fs/cgroup:rw -v "$PWD/artifacts:/work:ro" -v "$PWD/agent-go/install.sh:/test/install.sh:ro" "$image")
+            trap 'docker rm -f "$container" >/dev/null 2>&1 || true' EXIT
+            if [ "$distro" != alpine ]; then
+              for attempt in $(seq 1 30); do
+                if docker exec "$container" test -d /run/systemd/system; then break; fi
+                sleep 1
+              done
+            fi
+            docker exec "$container" sh -c 'for runtime in python python3 pip node go; do if command -v "$runtime"; then echo "不符合无语言运行环境验收：$runtime"; exit 1; fi; done'
+            docker exec -e GITHUB_ACTIONS=true -e CFMON_INSTALL_INTEGRATION=1 -e CFMON_INSTALL_BINARY=/work/cfmonitor-linux-$arch -e CFMON_INSTALL_TEMPLATE=/test/install.sh "$container" /work/agent-test-$arch -test.run=TestInstallerLifecycle -test.v -test.timeout=480s
+            docker rm -f "$container" >/dev/null
+            trap - EXIT
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: binary-${{ matrix.arch }}
+          path: artifacts/cfmonitor-linux-${{ matrix.arch }}
+          if-no-files-found: error
+  package:
+    needs: [linux, worker]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: binary-*
+          merge-multiple: true
+          path: artifacts
+      - name: 同一提交生成清单与 SHA256
+        env:
+          AGENT_VERSION: ${{ github.sha }}
+        run: node scripts/build-agent.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cfmonitor-${{ github.sha }}
+          path: artifacts/
+          if-no-files-found: error
+# 仅构建测试制品。没有 release、部署、写仓库权限，也不切换生产下载源。

@@ -1,3 +1,4 @@
+import { terminalFixture } from './terminal-fixture.js';
 import { test, expect } from '@playwright/test';
 import { mkdirSync } from 'node:fs';
 
@@ -8,27 +9,6 @@ async function noOverflow(page) {
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
 }
 
-// 只有终端外部 Agent 用可控协议替身；页面、xterm 和其它 Worker 路由均实际运行。
-async function terminalFixture(page) {
-  await page.route('**/api/term/session', route => route.fulfill({ json: { session_id: 'ui-session', ws_url: 'ws://127.0.0.1:8787/api/term/ws?fixture=1' } }));
-  await page.route('**/api/term/close', route => route.fulfill({ json: { ok: true } }));
-  await page.routeWebSocket('**/api/term/ws?fixture=1', ws => {
-    let sent = false;
-    ws.onMessage(message => {
-      if (typeof message !== 'string') return;
-      const data = JSON.parse(message);
-      if (data.type === 'ping') ws.send(JSON.stringify({ type: 'pong', agent: true }));
-      if (data.type === 'resume' && !sent) {
-        sent = true;
-        ws.send(JSON.stringify({ type: 'ready' }));
-        const text = '\x1b[32mroot@hk-edge\x1b[0m:~# uname -a\r\nLinux hk-edge 6.8.0 x86_64 GNU/Linux\r\n\r\nroot@hk-edge:~# echo "中文输出可以复制"\r\n中文输出可以复制\r\nroot@hk-edge:~# ';
-        const bytes = Buffer.from(text);
-        const frame = Buffer.alloc(bytes.length + 4);
-        frame.writeUInt32BE(1); bytes.copy(frame, 4); ws.send(frame);
-      }
-    });
-  });
-}
 
 for (const width of [1440, 768, 390]) {
   test.describe(`${width}px`, () => {
@@ -99,9 +79,15 @@ for (const width of [1440, 768, 390]) {
       expect(errors).toEqual([]);
     });
 
-    test('终端：真实输出快照、复制选区、复制全部和权限失败回退', async ({ page, context }) => {
+    test('终端：真实输出快照、复制选区、复制全部和权限失败回退', async ({ page, context, browserName }) => {
       const errors = []; page.on('pageerror', e => errors.push(e.message));
-      await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+      if (browserName === 'chromium') await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+      else await context.addInitScript(() => {
+        let copied = '';
+        Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+          writeText: text => { copied = text; return Promise.resolve(); }, readText: () => Promise.resolve(copied),
+        } });
+      });
       await terminalFixture(page);
       await page.goto('/admin/terminal?node=hk-edge');
       await expect(page.locator('#meta')).toContainText('已连接');
@@ -161,7 +147,7 @@ test('后台真实新增和编辑、保存失败保留输入、设置保存', as
     await expect(page).toHaveURL(/#settings$/);
     await expect(page.locator('#cfg_theme')).toHaveValue('theme1');
   } finally {
-    if (createdId) await request.post('/admin/api', { data: { action: 'delete', id: createdId } });
+    if (createdId) { const cleanup = await request.post('/admin/api', { headers: { Origin: 'http://127.0.0.1:8787' }, data: { action: 'delete', id: createdId } }); expect(cleanup.ok()).toBe(true); }
   }
 });
 

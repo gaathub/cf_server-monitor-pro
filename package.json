@@ -6,7 +6,7 @@
   "type": "module",
   "description": "Cloudflare Workers server monitor with K-UI dynamic frequency and Linux web terminal",
   "scripts": {
-    "check": "node --check src/index.js && node --check src/presence.js && node --check src/terminal.js && node --check src/terminal-page.js && node --check src/terminal-client.js && node --check src/frequency.js && node --check src/terminal-auth.js && node --check src/num-ticker.js && node --check src/dom-patch.js && node --check src/ui.js",
+    "check": "node --check src/terminal-assets.js && node --check src/traffic.js && node --check src/binary-install.js && node --check src/login-page.js && node --check src/identity.js && node --check src/index.js && node --check src/presence.js && node --check src/terminal.js && node --check src/terminal-page.js && node --check src/terminal-client.js && node --check src/frequency.js && node --check src/terminal-auth.js && node --check src/num-ticker.js && node --check src/dom-patch.js && node --check src/ui.js",
     "test": "node --test test/*.test.js",
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
@@ -18,5 +18,12 @@
   "devDependencies": {
     "@playwright/test": "^1.65.2",
     "wrangler": "^4.171.0"
+  },
+  "dependencies": {
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/addon-search": "0.16.0",
+    "@xterm/addon-unicode11": "0.9.0",
+    "@xterm/addon-web-links": "0.12.0",
+    "@xterm/xterm": "6.0.0"
   }
 }

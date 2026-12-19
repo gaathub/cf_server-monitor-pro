@@ -80,7 +80,8 @@ export const TERMINAL_CLIENT_JS = String.raw`
     $('output-text').value = outputSnapshot();
     $('output-status').textContent = $('output-text').value ? '长按文字选择需要的部分，再点“复制选区”。' : '当前没有输出；终端产生内容后可点击“刷新输出”。';
     $('output-modal').classList.remove('hidden');
-    $('output-text').focus();
+    $('output-text').focus({ preventScroll: true });
+    renderOutputLinks();
   }
 
   function copyOutput(selectedOnly) {
@@ -105,6 +106,48 @@ export const TERMINAL_CLIENT_JS = String.raw`
       $('output-status').textContent = '已复制到剪贴板。';
       return true;
     }, fallback);
+  }
+
+  // 只识别原文，不请求链接；URL 查询参数和编码保持原样。
+  function outputLinks(text) {
+    var matches = String(text || '').match(/https?:\/\/[^\s<>"'\x00-\x1f]+/gi) || [];
+    return Array.from(new Set(matches.map(function (raw) {
+      var url = raw.replace(/[.,;，。；！!、]+$/, '');
+      while (/[)\]}]$/.test(url)) {
+        var last = url.slice(-1), open = { ')': '(', ']': '[', '}': '{' }[last];
+        if (url.split(last).length <= url.split(open).length) break;
+        url = url.slice(0, -1);
+      }
+      return url;
+    }))).slice(0, 100);
+  }
+
+  function copyLink(url) {
+    // 从点击事件同步调用 Clipboard API，保留 Safari 的用户操作资格。
+    function fallback() {
+      $('output-text').value = url;
+      $('output-modal').classList.remove('hidden');
+      $('output-text').focus({ preventScroll: true });
+      $('output-text').setSelectionRange(0, url.length);
+      $('output-status').textContent = '浏览器未允许自动复制；链接已选中，请使用系统“复制”。';
+      return false;
+    }
+    if (!navigator.clipboard || !navigator.clipboard.writeText) return Promise.resolve(fallback());
+    return navigator.clipboard.writeText(url).then(function () { toast('完整链接已复制'); return true; }, fallback);
+  }
+
+  function renderOutputLinks() {
+    var box = $('output-links');
+    if (!box) return;
+    box.textContent = '';
+    outputLinks($('output-text').value).forEach(function (url) {
+      var row = document.createElement('div'); row.className = 'output-link';
+      var button = document.createElement('button'); button.type = 'button'; button.textContent = url;
+      button.title = '复制完整链接'; button.addEventListener('click', function () { copyLink(url); });
+      var open = document.createElement('a'); open.href = url; open.textContent = '打开链接';
+      open.target = '_blank'; open.rel = 'noopener noreferrer';
+      row.appendChild(button); row.appendChild(open); box.appendChild(row);
+    });
   }
 
   function setStatus(kind, text) {
@@ -397,7 +440,13 @@ export const TERMINAL_CLIENT_JS = String.raw`
       signal: controller.signal,
       body: JSON.stringify(body)
     }).then(function (res) {
-      return res.json().then(function (data) { return { ok: res.ok, status: res.status, data: data }; });
+      if (res.status === 401) {
+        $('login-again').href = '/login?next=' + encodeURIComponent(location.pathname + location.search);
+        $('login-again').classList.remove('hidden');
+        return { ok: false, status: 401, data: { error: 'login_required', message: '登录已失效，请点击“重新登录”后连接终端。' } };
+      }
+      return res.json().catch(function () { return { error: 'invalid_response', message: '会话接口响应异常（HTTP ' + res.status + '），请检查站点访问策略。' }; })
+        .then(function (data) { return { ok: res.ok && !data.error, status: res.status, data: data }; });
     }).finally(function () { clearTimeout(timeout); });
   }
 
@@ -483,6 +532,7 @@ export const TERMINAL_CLIENT_JS = String.raw`
       connecting = false;
       if (intentionalClose) return;
       if (!r.ok) {
+        if (r.status === 401) { clearReconnectSchedule(); failStart(r.data.message); return; }
         if (r.status === 404 || r.status === 410) {
           assignSession('');
           setStatus('', '会话已结束，正在新建…');
@@ -915,16 +965,23 @@ export const TERMINAL_CLIENT_JS = String.raw`
       }
     });
 
-    window.addEventListener('resize', debounceFit);
+    // 键盘改变可视区域时，整个工作区跟随可视窗口，不让输入框独自把页面推离。
+    var resizeViewport = function () {
+      var viewport = window.visualViewport;
+      var height = viewport ? viewport.height : window.innerHeight;
+      var top = viewport ? viewport.offsetTop : 0;
+      document.documentElement.style.setProperty('--visible-height', height + 'px');
+      document.documentElement.style.setProperty('--visible-top', top + 'px');
+      $('app').style.height = height + 'px';
+      $('app').classList.toggle('keyboard-open', height < window.innerHeight * 0.78);
+      debounceFit();
+    };
+    window.addEventListener('resize', resizeViewport);
     if (window.visualViewport) {
-      // 手机软键盘打开后让输入栏留在可见区域，并重新计算终端行列数。
-      var resizeViewport = function () {
-        $('app').style.height = window.visualViewport.height + 'px';
-        debounceFit();
-      };
       window.visualViewport.addEventListener('resize', resizeViewport);
-      resizeViewport();
+      window.visualViewport.addEventListener('scroll', resizeViewport);
     }
+    resizeViewport();
     if (window.ResizeObserver) new ResizeObserver(debounceFit).observe($('term'));
 
     document.addEventListener('visibilitychange', function () {
@@ -945,7 +1002,7 @@ export const TERMINAL_CLIENT_JS = String.raw`
   function boot() {
     if (!window.Terminal) {
       setStatus('offline', 'xterm 资源加载失败');
-      toast('xterm.js 加载失败，请检查网络或 CDN');
+      toast('终端资源加载失败，请刷新页面；仍失败时检查本站静态资源请求');
       return;
     }
     // 管理员正在操作终端时，也把指标频率保持在 admin 档（5s）。
@@ -994,7 +1051,10 @@ export const TERMINAL_CLIENT_JS = String.raw`
       term.loadAddon(fit);
     }
     if (window.WebLinksAddon && window.WebLinksAddon.WebLinksAddon) {
-      term.loadAddon(new window.WebLinksAddon.WebLinksAddon());
+      term.loadAddon(new window.WebLinksAddon.WebLinksAddon(function (event, url) {
+        event.preventDefault();
+        if (!term.getSelection()) copyLink(url);
+      }));
     }
     if (window.SearchAddon && window.SearchAddon.SearchAddon) {
       searchAddon = new window.SearchAddon.SearchAddon();
