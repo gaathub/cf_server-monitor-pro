@@ -159,7 +159,7 @@ func TestInstallerLifecycle(t *testing.T) {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
 		defer cancel()
-		cmd := exec.CommandContext(ctx, "sh", "-x", path)
+		cmd := exec.CommandContext(ctx, "sh", path)
 		cmd.WaitDelay = 3 * time.Second
 		cmd.Env = append(os.Environ(), "CURL_CA_BUNDLE="+ca, "SSL_CERT_FILE="+ca)
 		cmd.Stdin = bytes.NewReader(input)
