@@ -75,7 +75,7 @@ jobs:
         run: |
           set -eu
           arch=${{ matrix.arch }}
-          for distro in debian ubuntu alpine; do
+          for distro in alpine debian ubuntu; do
             image=cfmonitor-test-$distro
             if [ "$distro" = alpine ]; then
               docker build -f agent-go/test-platforms/openrc.Dockerfile -t "$image" .

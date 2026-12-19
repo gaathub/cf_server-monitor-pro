@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -125,8 +126,22 @@ func TestInstallerLifecycle(t *testing.T) {
 		t.Fatal(string(output))
 	}
 	t.Cleanup(func() { os.Remove(trusted); exec.Command("update-ca-certificates").Run() })
+	t.Cleanup(func() {
+		if !t.Failed() {
+			return
+		}
+		if _, err := os.Stat("/etc/alpine-release"); err == nil {
+			for _, name := range []string{"cf-probe", "cfmon-term"} {
+				output, _ := exec.Command("rc-service", name, "status").CombinedOutput()
+				t.Log(string(output))
+			}
+		} else {
+			output, _ := exec.Command("journalctl", "-u", "cf-probe", "-u", "cfmon-term", "--no-pager", "-n", "40").CombinedOutput()
+			t.Log("隔离测试服务诊断：", string(output))
+		}
+	})
 	config, _ := json.Marshal(Config{WorkerURL: server.URL, NodeID: "ci-install", Secret: "ci-only-secret", Token: "ci-only-token", ReportInterval: 2})
-	runInstall := func(binary []byte, input []byte, wrongHash bool) (bool, string) {
+	runInstall := func(binary []byte, input []byte, wrongHash bool, interrupt ...bool) (bool, string) {
 		sum := sha256.Sum256(binary)
 		digest := hex.EncodeToString(sum[:])
 		if wrongHash {
@@ -140,11 +155,51 @@ func TestInstallerLifecycle(t *testing.T) {
 		if err := os.WriteFile(path, []byte(script), 0700); err != nil {
 			t.Fatal(err)
 		}
-		cmd := exec.Command("sh", "-x", path)
+		ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "sh", "-x", path)
+		cmd.WaitDelay = 3 * time.Second
 		cmd.Env = append(os.Environ(), "CURL_CA_BUNDLE="+ca, "SSL_CERT_FILE="+ca)
 		cmd.Stdin = bytes.NewReader(input)
-		output, err := cmd.CombinedOutput()
-		return err == nil, string(output)
+		if len(interrupt) == 0 {
+			output, err := cmd.CombinedOutput()
+			if ctx.Err() != nil {
+				states, _ := filepath.Glob("/proc/[0-9]*/status")
+				for _, statePath := range states {
+					state, _ := os.ReadFile(statePath)
+					for _, line := range strings.Split(string(state), "\n") {
+						if strings.HasPrefix(line, "Name:") || strings.HasPrefix(line, "State:") || strings.HasPrefix(line, "Pid:") || strings.HasPrefix(line, "PPid:") {
+							output = append(output, []byte(line+" ")...)
+						}
+					}
+					output = append(output, '\n')
+				}
+			}
+			return err == nil, string(output)
+		}
+		// 只强杀本测试启动的安装进程，模拟事务落盘后断电；不发送可触发 trap 的信号。
+		var output bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &output, &output
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		deadline := time.Now().Add(20 * time.Second)
+		interrupted := false
+		for time.Now().Before(deadline) {
+			installed, _ := os.ReadFile("/usr/local/bin/cfmonitor")
+			_, pending := os.Stat("/var/lib/cfmonitor/pending-upgrade")
+			if pending == nil && bytes.Equal(installed, binary) {
+				interrupted = true
+				break
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		cmd.Process.Kill()
+		cmd.Wait()
+		if !interrupted {
+			t.Fatal("未抵达升级切换阶段，不能声称验证了中断恢复：", output.String())
+		}
+		return false, output.String()
 	}
 	checkFile := func(path string, expected []byte) {
 		t.Helper()
@@ -210,6 +265,134 @@ func TestInstallerLifecycle(t *testing.T) {
 		if output, err := start.CombinedOutput(); err != nil {
 			t.Fatal(string(output))
 		}
+		deadline = time.Now().Add(20 * time.Second)
+		for exec.Command(goodPath, "health", "--role", "terminal", "--config", defaultConfig).Run() != nil {
+			if time.Now().After(deadline) {
+				t.Fatal("终端重新启动后没有恢复实际控制握手")
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+	})
+	t.Run("短时空闲资源观测并保留原始证据", func(t *testing.T) {
+		// 此处仅记录新服务的十秒观测，不能冒充新旧对照或全天压力验收。
+		startReports := reports.Load()
+		for sample := 0; sample < 2; sample++ {
+			if sample != 0 {
+				time.Sleep(10 * time.Second)
+			}
+			for _, role := range []string{"probe", "terminal"} {
+				data, err := os.ReadFile(filepath.Join("/run/cfmonitor", role+".json"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				var state healthState
+				if err := json.Unmarshal(data, &state); err != nil {
+					t.Fatal(err)
+				}
+				status, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", state.PID))
+				if err != nil {
+					t.Fatal(err)
+				}
+				var rss string
+				for _, line := range strings.Split(string(status), "\n") {
+					if strings.HasPrefix(line, "VmRSS:") {
+						rss = line
+					}
+				}
+				ioStats, err := os.ReadFile(fmt.Sprintf("/proc/%d/io", state.PID))
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Logf("资源样本=%d；角色=%s；PID=%d；%s；IO=%s", sample, role, state.PID, rss, strings.ReplaceAll(string(ioStats), "\n", ";"))
+			}
+		}
+		if reports.Load() <= startReports {
+			t.Fatal("资源观测期间没有实际指标上报")
+		}
+		t.Logf("十秒指标上报次数：%d；测试服务端指示间隔为两秒", reports.Load()-startReports)
+	})
+	t.Run("核对实际服务进程的内存硬上限", func(t *testing.T) {
+		for _, item := range []struct{ role, limit string }{{"probe", "134217728"}, {"terminal", "536870912"}} {
+			t.Run(item.role, func(t *testing.T) {
+				data, err := os.ReadFile(filepath.Join("/run/cfmonitor", item.role+".json"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				var state healthState
+				if err := json.Unmarshal(data, &state); err != nil {
+					t.Fatal(err)
+				}
+				groups, err := os.ReadFile(fmt.Sprintf("/proc/%d/cgroup", state.PID))
+				if err != nil {
+					t.Fatal(err)
+				}
+				var group string
+				for _, line := range strings.Split(string(groups), "\n") {
+					if strings.HasPrefix(line, "0::") {
+						group = strings.TrimPrefix(line, "0::")
+					}
+				}
+				if group == "" {
+					t.Skip("隔离环境没有 cgroup v2，未验收硬上限")
+				}
+				limit, err := os.ReadFile(filepath.Join("/sys/fs/cgroup", group, "memory.max"))
+				if err != nil {
+					t.Skip("隔离环境未开放 memory 控制器，未验收硬上限")
+				}
+				if strings.TrimSpace(string(limit)) != item.limit {
+					t.Fatalf("真实进程所在 %s 的内存限制为 %q，预期 %s", group, limit, item.limit)
+				}
+				t.Logf("真实进程 PID=%d；cgroup=%s；memory.max=%s 字节", state.PID, group, item.limit)
+			})
+		}
+	})
+	t.Run("两个独立进程崩溃后自动重启", func(t *testing.T) {
+		for _, role := range []string{"probe", "terminal"} {
+			path := filepath.Join("/run/cfmonitor", role+".json")
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var previous healthState
+			if err := json.Unmarshal(data, &previous); err != nil {
+				t.Fatal(err)
+			}
+			process, err := os.FindProcess(previous.PID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := process.Kill(); err != nil {
+				t.Fatal(err)
+			}
+			deadline := time.Now().Add(35 * time.Second)
+			recovered := false
+			for time.Now().Before(deadline) {
+				data, _ = os.ReadFile(path)
+				var current healthState
+				if json.Unmarshal(data, &current) == nil && current.PID != previous.PID && current.Connected && processAlive(current.PID) {
+					recovered = true
+					break
+				}
+				time.Sleep(200 * time.Millisecond)
+			}
+			if !recovered {
+				t.Fatalf("%s 强杀后没有恢复真实后端连接", role)
+			}
+		}
+	})
+	t.Run("切换时强杀安装器后下次命令恢复事务", func(t *testing.T) {
+		badDownload.Store(true)
+		runInstall(broken, []byte("{}"), false, true)
+		badDownload.Store(false)
+		if _, err := os.Stat("/var/lib/cfmonitor/pending-upgrade"); err != nil {
+			t.Fatal("强杀后未保留待恢复事务")
+		}
+		ok, output := runInstall(good, []byte("{}"), false)
+		if !ok || !strings.Contains(output, "发现上次中断的切换") {
+			t.Fatal(output)
+		}
+		checkFile("/usr/local/bin/cfmonitor", good)
+		checkFile(defaultConfig, savedConfig)
 	})
 	t.Run("服务无法启动自动恢复旧版及真实握手", func(t *testing.T) {
 		badDownload.Store(true)
@@ -235,6 +418,32 @@ func TestInstallerLifecycle(t *testing.T) {
 		}
 		if _, err := os.Stat("/var/lib/cfmonitor/pending-upgrade"); !os.IsNotExist(err) {
 			t.Fatal("成功后仍遗留中断事务")
+		}
+		staging, err := filepath.Glob("/var/lib/cfmonitor/.install.*")
+		if err != nil || len(staging) != 0 {
+			t.Fatalf("恢复后遗留私有暂存：%v", staging)
+		}
+	})
+	t.Run("卸载保留配置且移除双服务", func(t *testing.T) {
+		cmd := exec.Command("sh", filepath.Join(directory, "install.sh"), "--uninstall")
+		output, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatal(string(output))
+		}
+		if _, err := os.Stat("/usr/local/bin/cfmonitor"); !os.IsNotExist(err) {
+			t.Fatal("卸载后仍有程序文件")
+		}
+		checkFile(defaultConfig, savedConfig)
+		for _, service := range []string{"cf-probe", "cfmon-term"} {
+			var status *exec.Cmd
+			if _, err := os.Stat("/etc/alpine-release"); err == nil {
+				status = exec.Command("rc-service", service, "status")
+			} else {
+				status = exec.Command("systemctl", "is-active", "--quiet", service)
+			}
+			if status.Run() == nil {
+				t.Fatalf("卸载后服务 %s 仍在运行", service)
+			}
 		}
 	})
 	t.Logf("真实安装生命周期架构：%s；第三方后端由本机 HTTPS/WS fixture 提供", runtime.GOARCH)

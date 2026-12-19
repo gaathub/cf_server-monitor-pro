@@ -146,6 +146,11 @@ if ! command -v curl >/dev/null || ! command -v sha256sum >/dev/null || [ ! -s /
 fi
 mkdir -p /var/lib/cfmonitor
 chmod 700 /var/lib/cfmonitor
+# 已持有安装锁，清理上次强制中断留下的私有暂存；不触碰配置和备份。
+for directory in /var/lib/cfmonitor/.install.*; do
+  [ -d "$directory" ] || continue
+  rm -rf "$directory"
+done
 TMP=$(mktemp -d /var/lib/cfmonitor/.install.XXXXXXXX)
 STEP=下载和校验程序
 curl --fail --show-error --silent --location --proto '=https' --proto-redir '=https' --tlsv1.2 \
