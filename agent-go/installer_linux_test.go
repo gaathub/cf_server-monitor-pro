@@ -123,7 +123,7 @@ func TestInstallerLifecycle(t *testing.T) {
 		if err := os.WriteFile(path, []byte(script), 0700); err != nil {
 			t.Fatal(err)
 		}
-		cmd := exec.Command("sh", path)
+		cmd := exec.Command("sh", "-x", path)
 		cmd.Env = append(os.Environ(), "CURL_CA_BUNDLE="+ca, "SSL_CERT_FILE="+ca)
 		cmd.Stdin = bytes.NewReader(input)
 		output, err := cmd.CombinedOutput()

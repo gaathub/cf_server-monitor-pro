@@ -27,7 +27,7 @@ export function installScript(manifest) {
   return installer.replace(/@(VERSION|URL_AMD64|SHA_AMD64|URL_ARM64|SHA_ARM64)@/g, (_, key) => quote(values[key]));
 }
 
-export async function installCommand(origin, manifest, config) {
+export async function installCommand(origin, manifest, config, action = 'install') {
   if (!manifest) return '二进制下载版本尚未验收发布；请先完成测试并配置固定版本清单，当前线上节点不会自动升级。';
   if (new URL(origin).protocol !== 'https:') return '正式安装必须从证书有效的 HTTPS 管理页面复制命令。';
   const digest = await sha256(installScript(manifest));
@@ -38,5 +38,5 @@ export async function installCommand(origin, manifest, config) {
   return 'sh -c ' + quote('set -eu; umask 077; d=$(mktemp -d); trap \'rm -rf "$d"\' EXIT HUP INT TERM; '
     + 'curl --fail --silent --show-error --location --proto \'=https\' --proto-redir \'=https\' --tlsv1.2 --connect-timeout 10 --max-time 60 '
     + quote(url) + ' -o "$d/install.sh"; printf \'%s  %s\\n\' ' + quote(digest) + ' "$d/install.sh" | sha256sum -c - >/dev/null; '
-    + 'printf %s ' + quote(input) + ' | base64 -d | sh "$d/install.sh"');
+    + 'printf %s ' + quote(input) + ' | base64 -d | sh "$d/install.sh"' + (action === 'uninstall' ? ' --uninstall' : ''));
 }

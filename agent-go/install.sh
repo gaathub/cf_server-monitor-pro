@@ -2,7 +2,7 @@
 # 由已认证后台注入固定版本和摘要；配置通过标准输入传递，禁止 set -x。
 set -eu
 umask 077
-VERSION=@VERSION@
+CFMON_RELEASE_VERSION=@VERSION@
 URL_AMD64=@URL_AMD64@
 SHA_AMD64=@SHA_AMD64@
 URL_ARM64=@URL_ARM64@
@@ -107,7 +107,7 @@ chmod 700 /var/log/cfmonitor
 [ ! -f "$LOG" ] || [ "$(wc -c < "$LOG")" -lt 65536 ] || mv -f "$LOG" "$LOG.previous"
 trap finish EXIT
 trap 'exit 1' HUP INT TERM
-say "开始固定版本 $VERSION；系统 $ID；架构 $ARCH；服务管理 $MANAGER。"
+say "开始固定版本 $CFMON_RELEASE_VERSION；系统 $ID；架构 $ARCH；服务管理 $MANAGER。"
 STEP=检查上次中断的升级
 if [ -r "$PENDING" ]; then
   BACKUP=$(cat "$PENDING")
@@ -116,6 +116,27 @@ if [ -r "$PENDING" ]; then
   restore || exit 1
   rm -f "$PENDING"
   BACKUP=
+fi
+if [ "${1:-}" = --uninstall ]; then
+  STEP=卸载双服务
+  say '正在停止两个服务；现有终端 Shell 会结束，配置、备份和云端历史会保留。'
+  for role in cf-probe cfmon-term; do
+    service_action stop "$role" >/dev/null 2>&1 || :
+    if [ "$MANAGER" = systemd ]; then
+      if systemctl is-active --quiet "$role"; then say "无法停止 $role，保留文件并退出。"; exit 1; fi
+      systemctl disable "$role" >/dev/null 2>&1 || :
+      rm -f "/etc/systemd/system/$role.service"
+    else
+      if rc-service "$role" status >/dev/null 2>&1; then say "无法停止 $role，保留文件并退出。"; exit 1; fi
+      rc-update del "$role" default >/dev/null 2>&1 || :
+      rm -f "/etc/init.d/$role"
+    fi
+  done
+  [ "$MANAGER" != systemd ] || systemctl daemon-reload
+  rm -f "$BIN" /run/cfmonitor/probe.json /run/cfmonitor/terminal.json
+  COMPLETE=1
+  say '双服务及 Go 程序已卸载；私有配置、版本备份、云端流量及系统运行环境未删除。'
+  exit 0
 fi
 STEP=检查基础下载工具
 if ! command -v curl >/dev/null || ! command -v sha256sum >/dev/null || [ ! -s /etc/ssl/certs/ca-certificates.crt ]; then
@@ -127,9 +148,10 @@ TMP=$(mktemp -d /tmp/cfmonitor-install.XXXXXXXX)
 STEP=下载和校验程序
 curl --fail --show-error --silent --location --proto '=https' --proto-redir '=https' --tlsv1.2 \
   --connect-timeout 10 --max-time 180 --retry 2 --max-filesize 33554432 "$DOWNLOAD" -o "$TMP/cfmonitor"
+[ -s "$TMP/cfmonitor" ] || { say '下载没有生成非空程序文件。'; exit 1; }
 printf '%s  %s\n' "$SHA" "$TMP/cfmonitor" | sha256sum -c - >/dev/null
 chmod 700 "$TMP/cfmonitor"
-[ "$("$TMP/cfmonitor" version)" = "$VERSION" ] || { say '程序版本与固定清单不一致。'; exit 1; }
+[ "$("$TMP/cfmonitor" version)" = "$CFMON_RELEASE_VERSION" ] || { say '程序版本与固定清单不一致。'; exit 1; }
 "$TMP/cfmonitor" self-test
 STEP=验证配置
 if [ -f "$CONFIG" ]; then cp -p "$CONFIG" "$TMP/config.json";
@@ -271,5 +293,5 @@ for directory in $(find "$BACKUPS" -mindepth 1 -maxdepth 1 -type d | sort -r); d
   fi
 done
 COMPLETE=1
-say "安装/升级/修复完成：$VERSION；两个服务的实际后端握手已确认。"
+say "安装/升级/修复完成：$CFMON_RELEASE_VERSION；两个服务的实际后端握手已确认。"
 say '旧 Python 运行目录如存在，会保留供旧版回滚；本安装不安装或卸载系统 Python。'

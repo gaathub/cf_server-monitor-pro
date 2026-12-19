@@ -590,7 +590,7 @@ async function handleRequest(request, env, ctx, updateAttempt = 0) {
               report_interval: Number(sys.report_interval) || 5,
               ping_ct: sys.ping_node_ct, ping_cu: sys.ping_node_cu, ping_cm: sys.ping_node_cm,
             });
-            unCmd = '请先结束终端会话，再停止并禁用 cf-probe 和 cfmon-term 两个服务。配置和历史默认保留；不自动卸载系统 Python。';
+            unCmd = await installCommand(host, manifest, {}, 'uninstall');
         }
         return { cmd, unCmd, osType };
     };
