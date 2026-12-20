@@ -325,7 +325,7 @@ func TestInstallerLifecycle(t *testing.T) {
 		if output, err := start.CombinedOutput(); err != nil {
 			t.Fatal(string(output))
 		}
-		deadline := time.Now().Add(20 * time.Second)
+		deadline = time.Now().Add(20 * time.Second)
 		for exec.Command(goodPath, "health", "--role", "terminal", "--config", defaultConfig).Run() != nil {
 			if time.Now().After(deadline) {
 				t.Fatal("独立升级任务完成后，终端服务未恢复健康状态")
