@@ -15,7 +15,7 @@ vm.runInContext(source + '\nglobalThis.api = { binaryManifest, installScript, in
 const { binaryManifest, installScript, installCommand } = context.api;
 const version = 'a'.repeat(40);
 function manifest() {
-  return { version, base_url: 'https://downloads.example/' + version,
+  return { version, base_url: 'https://downloads.example/agent-' + version,
     files: Object.fromEntries(['amd64', 'arm64'].map(arch => [arch, { name: 'cfmonitor-linux-' + arch, sha256: 'b'.repeat(64) }])) };
 }
 

@@ -10,7 +10,7 @@ export function binaryManifest(env) {
   if (!/^[a-f0-9]{40}$/.test(manifest.version)) throw new Error('二进制版本必须是完整提交号');
   const base = new URL(manifest.base_url);
   if (base.protocol !== 'https:' || base.username || base.password || base.search || base.hash
-      || !base.pathname.split('/').includes(manifest.version)) throw new Error('下载目录必须是包含固定提交号的 HTTPS 地址');
+      || !base.pathname.split('/').includes('agent-' + manifest.version)) throw new Error('下载目录必须是包含 agent- 前缀固定提交号的 HTTPS Release 地址');
   for (const arch of ['amd64', 'arm64']) {
     const file = manifest.files?.[arch];
     if (file?.name !== 'cfmonitor-linux-' + arch || !/^[a-f0-9]{64}$/.test(file.sha256)) throw new Error('架构产物清单无效');

@@ -121,7 +121,7 @@ jobs:
       - name: 同一提交生成版本清单与 SHA256
         env:
           AGENT_VERSION: ${{ github.sha }}
-          AGENT_BASE_URL: https://github.com/${{ github.repository }}/releases/download/${{ github.sha }}
+          AGENT_BASE_URL: https://github.com/${{ github.repository }}/releases/download/agent-${{ github.sha }}
         run: node scripts/build-agent.mjs
       - uses: actions/upload-artifact@v4
         with:
@@ -140,7 +140,8 @@ jobs:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       AGENT_VERSION: ${{ github.sha }}
-      AGENT_BASE_URL: https://github.com/${{ github.repository }}/releases/download/${{ github.sha }}
+      AGENT_RELEASE_TAG: agent-${{ github.sha }}
+      AGENT_BASE_URL: https://github.com/${{ github.repository }}/releases/download/agent-${{ github.sha }}
     steps:
       - name: 确认正式发布分支和 Cloudflare 凭据
         shell: bash
@@ -170,14 +171,14 @@ jobs:
         shell: bash
         run: |
           set -eu
-          if ! gh release view "$AGENT_VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release create "$AGENT_VERSION" \
+          if ! gh release view "$AGENT_RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$AGENT_RELEASE_TAG" \
               --repo "$GITHUB_REPOSITORY" \
               --target "$GITHUB_SHA" \
               --title "CF Monitor Agent $AGENT_VERSION" \
               --notes "通过 GitHub Actions 双架构构建和隔离系统验收。产物与 SHA256 清单对应提交 $AGENT_VERSION。"
           fi
-          gh release upload "$AGENT_VERSION" \
+          gh release upload "$AGENT_RELEASE_TAG" \
             artifacts/cfmonitor-linux-amd64 \
             artifacts/cfmonitor-linux-arm64 \
             artifacts/manifest.json \

@@ -7,7 +7,7 @@ const baseUrl = process.env.AGENT_BASE_URL;
 let releaseUrl;
 try { releaseUrl = new URL(baseUrl); } catch { throw new Error('请提供 AGENT_BASE_URL 固定 HTTPS 下载目录'); }
 if (releaseUrl.protocol !== 'https:' || releaseUrl.username || releaseUrl.password || releaseUrl.search || releaseUrl.hash
-    || !releaseUrl.pathname.split('/').includes(version)) throw new Error('AGENT_BASE_URL 必须是包含完整提交号的固定 HTTPS 目录');
+    || !releaseUrl.pathname.split('/').includes('agent-' + version)) throw new Error('AGENT_BASE_URL 必须是包含 agent- 前缀完整提交号的固定 HTTPS Release 目录');
 const files = {};
 for (const arch of ['amd64', 'arm64']) {
   const name = 'cfmonitor-linux-' + arch;
