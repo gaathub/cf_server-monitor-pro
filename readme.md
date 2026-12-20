@@ -1,70 +1,120 @@
-CF探针pro版本已经集成进KUI
+<div align="center">
 
-https://github.com/a6216abcd/K-UI/tree/dev
+# CF Server Monitor Pro
 
-## 🆕 动态频率与 Linux 网页终端（本分支）
+基于 Cloudflare Workers、D1 和 Durable Objects 的 Serverless 服务器监控面板，支持 Linux/Alpine 双服务 Agent、网页终端、流量统计、动态上报频率和 Windows 指标探针。
 
-本分支在原有探针上新增两件事：
+</div>
 
-1. **按观看人群自动调整上报频率**：管理员看板在线 5s、仅公开看板 10s、无人 30s（与 K-UI 同款）。后台「系统设置 → 频率模式」开启后生效。
-2. **Linux 网页终端**：xterm.js + 底部 FinalShell 式命令输入框（历史、补全、快捷命令、危险命令确认、多行执行）。**仅 Linux/Alpine 节点**，Windows 节点只保留指标上报。
+## 部署前先了解
 
-因为新增了 Durable Objects，**Deploy 按钮不保证执行 migrations**，请按下面方式部署：
+- 本项目的 Worker 运行在 Cloudflare；监控节点是另外安装 Agent 的 VPS 或 Windows 服务器。发布 Worker 不会自动升级已经安装在 VPS 上的 Agent。
+- 本仓库已配置 D1 绑定 `DB`、三个 SQLite-backed Durable Objects，以及 DO 首次创建迁移。部署到你自己的 Cloudflare 账户前，必须把 `wrangler.toml` 中的 `database_id` 换成你账户中 `monitor_db` 的真实 ID。
+- 推荐使用 GitHub Actions 发布：推送代码会构建和验收；只有从 `main` 手动运行工作流才会创建/更新 Release，并部署带固定 Agent 清单的 Worker。
+- 不要把 API 密钥、管理员密码、Cloudflare API Token 或节点安装命令提交到 Git、Issue、聊天或公开日志。
+
+## 部署流程
+
+### 1. Fork 仓库并创建 Cloudflare D1
+
+1. Fork 本仓库到自己的 GitHub 账户，并将代码克隆到本地。
+2. 在 Cloudflare Dashboard 打开 **Storage & databases → D1 SQL Database**，创建数据库，名称填 `monitor_db`。
+3. 打开新数据库详情，复制 **Database ID**。编辑仓库根目录的 `wrangler.toml`，将 `[[d1_databases]]` 下 `database_id` 替换为此 ID。`database_name` 保持 `monitor_db`，binding 保持 `DB`。
+4. 确认 `wrangler.toml` 中 Durable Objects 绑定 `PRESENCE`、`AGENT_HUB`、`TERMINAL` 和首个 migration 都存在，不要删改类名或 migration tag。
+
+> D1 账户和数据库 ID 属于每位部署者自己的 Cloudflare 账户。不要直接使用其他账户中的 ID；如果绑定指向不存在或无权限访问的数据库，认证和节点数据读写会失败。
+
+### 2. 配置 Worker 认证变量和机密
+
+在 Cloudflare Dashboard 打开 **Workers & Pages → 你的 Worker → Settings → Variables and Secrets**，添加以下配置。修改后保存并部署新版本。
+
+| 名称 | 类型 | 用途与建议 |
+| --- | --- | --- |
+| `API_SECRET` | Secret | Agent 与 Worker 的通信根密钥，也是终端票据签名密钥。设置为高熵随机值，至少 32 字节；不要填空字符串，不要放入 `wrangler.toml` 或 Git。 |
+| `ADMIN_USER` | Text（也可设为 Secret） | 首次初始化管理员用户名；建议设置自己的用户名。不填时默认 `admin`。 |
+| `ADMIN_PASS` | Secret | 首次初始化后台密码；使用独立强密码。若不设置，首次初始化会以 `API_SECRET` 作为密码，不建议长期这样使用。 |
+
+可在本机安全生成随机值，例如用密码管理器，或在可信终端生成至少 32 字节随机字符串；请不要把生成值贴到聊天或终端截图中。
+
+**首次初始化和后续修改注意事项：** Worker 首次成功访问 D1 时，会将 `API_SECRET` 写入 `runtime_identity` 的 `agent_secret`，并创建管理员认证记录。此后数据库保存值是实际身份来源；仅在 Cloudflare 改 `API_SECRET` 或 `ADMIN_PASS` 不会自动替换已有数据库记录。需要变更时先登录后台使用受控的账号/密码维护流程，并为通信密钥变更安排节点迁移；不要为“修复登录”随意清空 `runtime_identity`，否则可能造成账号或 Agent 通信中断。
+
+### 3. 配置 GitHub Actions 发布凭据
+
+在 GitHub 仓库打开 **Settings → Secrets and variables → Actions → New repository secret**，添加：
+
+| Secret 名称 | 值从哪里取得 | 用途 |
+| --- | --- | --- |
+| `CLOUDFLARE_API_TOKEN` | Cloudflare Dashboard → My Profile → API Tokens 创建的专用 Token | 让发布工作流调用 Wrangler 部署 Worker。只授予目标账户和部署所需权限，不要使用 Global API Key。 |
+| `CLOUDFLARE_ACCOUNT_ID` | Cloudflare Dashboard 账户主页或 Workers & Pages 页面显示的 Account ID | 指定部署目标 Cloudflare 账户。 |
+
+如果使用 Cloudflare API Token，请为目标账户授予 Workers Scripts 编辑/部署权限；本项目使用 D1 和 Durable Objects 绑定，若 Wrangler 在发布时报告相应资源权限不足，再按报错给该 Token 补充对应的 D1 或 Workers 持久化资源权限。不要把 Token 放入 Worker 变量、仓库文件或 README。
+
+### 4. 推送代码并检查自动验收
+
+将 `wrangler.toml` 中的 D1 ID 和所需源码提交并推送到 `main`。工作流 **二进制 Agent 构建、验收与发布** 会自动运行：
+
+1. 执行 Worker 语法检查、单元测试和 Wrangler dry-run 构建。
+2. 在 Linux amd64 与 arm64 原生 Runner 构建静态 Agent，并做竞态、PTY、协议和系统自检。
+3. 在 Debian、Ubuntu、Alpine 六种“架构 × 发行版”隔离环境验收首次安装、重复安装、双服务真实握手、失败回滚等生命周期。
+4. 生成双架构程序、`manifest.json`、`SHA256SUMS` 并保存为 Actions artifact。
+
+普通 push **不会**创建 Release，也不会部署 Worker。检查 `worker`、两个 `linux` 矩阵项和 `package` 都成功后，再手动发布：
+
+1. GitHub → **Actions** → **二进制 Agent 构建、验收与发布** → **Run workflow**。
+2. Branch 选择 `main`，点击绿色 **Run workflow**。
+3. 手动运行会重新执行验收；通过后，发布到 `agent-<完整提交号>` 标签的 GitHub Release，上传 amd64/arm64 二进制、清单和 SHA256 文件。
+4. 工作流从公开 Release 地址回读文件并核对摘要，再将 `AGENT_BINARY_MANIFEST` 部署到 Cloudflare Worker。部署使用 `--keep-vars` 保留控制台现有变量与 Secrets。
+5. 确认 `publish-and-deploy` 为绿色成功。若显示 Skipped，通常代表本次是 push 触发而非 `workflow_dispatch`；若失败，打开失败步骤查看日志。不要把包含机密的安装命令或完整环境变量日志贴到公开位置。
+
+> Release 发布和 Worker 部署是两件事：Release 有文件不代表 Worker 已配置新清单。只有 `publish-and-deploy` 成功后，后台才会生成该固定版本的 Linux/Alpine 安装命令。
+
+### 5. 添加节点并安装或升级 Agent
+
+1. 打开新部署的 Worker HTTPS 地址，使用第一次初始化的管理员账号登录。
+2. 后台 **节点列表** 添加节点，选择 Linux（Debian/Ubuntu）、Alpine 或 Windows 对应环境。
+3. Linux/Alpine 节点：复制最新安装命令，在目标 VPS 以 `root` 或 `sudo` 执行。命令会下载固定版本安装脚本并校验 SHA256，再安装 amd64/arm64 对应程序。
+4. 等待命令输出“安装/升级/修复完成”以及两个服务握手成功；回到面板确认节点在线，并实际打开终端验证。
+5. 以后每次发布新 Agent 后，重新从后台复制该节点命令并在 VPS 执行。Release/Worker 部署不会推送或远程执行 VPS 升级。
+6. Windows 节点继续使用面板生成的 PowerShell 指标安装命令；当前不提供 Windows 网页终端。
+
+Linux Agent 以两个独立服务运行：`cf-probe` 负责指标，`cfmon-term` 负责 PTY 终端。VPS 无需安装 Python、pip、Node.js 或 Go。升级会重启服务并结束正在运行的终端 Shell；配置和云端历史保留。安装器失败时会尝试恢复旧服务；强制中断留下的事务在下一次安装时先恢复再继续。
+
+### 本地开发与手动部署（可选）
+
+适合开发 Worker 本身；这条路径不会自动生成、发布或配置 Agent Release 清单。
 
 ```bash
-# 1. 创建 D1（已有可跳过）
-npx wrangler d1 create monitor_db
-# 2. 把输出的 database_id 填进 wrangler.toml 的 database_id
-# 3. API_SECRET 建议用 24 位以上 ASCII 随机串
-# 4. 部署（会同时创建 3 个 Durable Object）
-npx wrangler deploy
+pnpm install --frozen-lockfile
+pnpm check
+pnpm test
+pnpm build
 ```
 
-首次部署会创建 `PresenceHub` / `AgentHub` / `TerminalRoom` 三个 SQLite-backed DO（免费计划可用）。部署后在后台：
+`pnpm build` 仅执行 Wrangler dry-run，不会部署线上。先按前文创建 D1、填好自己的 `database_id` 并设置 Worker Secret，然后通过已认证的 Wrangler CLI 执行 `pnpm exec wrangler deploy`。首次部署会应用 `wrangler.toml` 中的 Durable Objects migration。需要正式 Agent 下载时仍应走 GitHub Actions 手动发布流程。
 
-- 「系统设置 → 频率模式」选「按观看人群自动调整」；
-- 「系统设置 → 网页终端」选「开启」；
-- 节点列表点「复制安装」重新复制命令（现在会带终端 token），到 VPS 重跑。
+## 常见问题排查
 
-Linux 指标与终端改为同一个 Go 静态程序的两个独立进程；VPS 不需要 Python、pip、venv、Node.js 或 Go。安装使用固定版本、HTTPS 和 SHA256，分别创建 cf-probe / cfmon-term 服务。正式下载版本清单尚需验收后显式配置；Actions 仅生成测试 artifacts，不发布正式资产或替换线上下载源。详见 [二进制改造实施跟踪](docs/二进制改造实施跟踪.md)。
+- **后台提示认证配置暂不可读取**：先检查 Worker 的 `DB` 绑定是否指向当前账户中的 `monitor_db`，再查看 Worker Logs 中 D1 连接/初始化错误。设置 `ADMIN_USER`、`ADMIN_PASS` 不会绕过数据库持久化。
+- **新增 GitHub Secrets 后发布仍提示缺凭据**：确认名称准确为 `CLOUDFLARE_API_TOKEN`、`CLOUDFLARE_ACCOUNT_ID`，Secrets 加在正确仓库的 Actions 范围，并从 `main` 手动重跑。
+- **构建绿色但 Release job 是 Skipped**：这是 push 验收流程的预期结果；要发布需在 Actions 手动 Run workflow 并选择 `main`。
+- **Release 已存在但 VPS 安装显示旧版本**：确认 `publish-and-deploy` 成功并重新从后台复制安装命令；旧 VPS 不会自动升级。
+- **安装日志先说恢复旧版，随后又说安装完成**：安装器发现之前被中断的切换，会先回滚到旧版本再继续当前安装。以最后的安装完成及两个握手结果判断本次是否成功；若最终出现“安装失败”或服务握手未确认，检查 VPS 的 `/var/log/cfmonitor/install.log` 和 systemd/OpenRC 服务日志。
 
-> 已有旧探针的节点：重跑新的安装命令即可同时更新指标脚本并安装终端组件；`$3` 为空时会自动跳过终端，只更新指标。
+## 功能概览
 
-### 当前实现范围
+- 多节点总览、单节点图表、CPU/内存/磁盘/进程/TCP/UDP、IPv4/IPv6 连通性、三网及字节延迟、累计流量和周期重置。
+- 通过 `PresenceHub` 按管理员/公开看板观看状态动态调整上报频率；可在系统设置调整频率策略。
+- Linux/Alpine 使用 Go 静态 Agent、真实 PTY、断线重连和网页终端；Windows 保留指标上报。
+- Telegram 告警与菜单管理（可选）；主题、背景、CSS/脚本自定义。
+- 当前终端为单会话交互；不含 SFTP/文件管理器和终端录屏。
 
-已实现：
-
-- K-UI 同款 5/10/30 动态频率（`PresenceHub`，按 admin/public 可见观看者计数，90s 租约，配置可调）。
-- 服务端权威网速、离线/告警阈值随空闲档放宽、延迟探测按 30s 真实时间。
-- 终端：`AgentHub` + `TerminalRoom`（5 分钟会话保留、输出回放、resize、terminate、审计）。
-- Linux Python Agent：`pty.fork()` 真 PTY、控制/流双 WS、断线重连、离线 wheel 安装。
-- 前端：xterm.js + 底部输入坞（历史、Tab 补全、快捷命令、`{{参数}}`、危险命令确认、多行逐行执行、中文 IME、移动端按键条）。
-
-暂未实现（后续可加）：
-
-- 多标签/分屏与“同步输入到多个节点”（当前单会话）。
-- SFTP/文件管理器、终端录屏。
-- 终端会话/票据的 IP 级限流与 2FA（目前是 Basic + 60s 票据 + 单节点 2 会话）。
-- Windows 终端。
+更多 Linux Agent 参数、恢复细节和验收边界见 [agent-go/README.md](agent-go/README.md)。
 
 ---
 
-## 🚀 快速部署与使用
+## 🚀 快速使用
 
-### 第一步：一键部署到 Cloudflare
-
-# 新人点击下方一键极速部署/老用户直接覆盖代码升级  
-
-[![Deploy to Cloudflare Workers](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/a63414262/CF-Server-Monitor-Pro)
-
-
-
-### 第二步：添加节点并挂载探针
-
-1. 进入后台后，在“节点列表”区域输入「节点名称」，选择对应的「系统环境」，点击 **+ 添加新服务器**。
-2. 节点生成后，点击对应行的 **复制安装** 按钮。
-3. 登录你的被控端 VPS 或 Windows 服务器，粘贴命令并回车运行。
-4. 等待 5~10 秒，回到前台大盘刷新即可看到数据跳动。
+Worker 部署并完成管理员初始化后，在后台 **节点列表** 添加服务器，再点击对应行的 **复制安装**。Linux/Alpine 在 VPS 终端执行命令；Windows 使用管理员 PowerShell 执行命令。节点上线后在后台开启所需的动态频率和网页终端选项。
 
 ---
 ## 📸 界面预览
@@ -305,46 +355,11 @@ window.addEventListener('click', () => {
 
 ---
 
-## 🗑️ 探针卸载指南
+## 卸载节点 Agent
 
-如果你需要移除某台 VPS 上的探针：
+优先在后台节点列表复制该节点的 **一键卸载** 命令，并在对应 Linux/Alpine VPS 上以 root 执行。卸载会停止并移除 `cf-probe`、`cfmon-term` 两个服务和 Go 程序；配置、备份目录以及云端 D1 流量历史会保留。卸载后可再从后台删除节点记录。
 
-**方式一（推荐）**：在管理后台的节点列表中，直接点击该节点的 **一键卸载**，复制命令到对应 VPS 执行即可自动完全清理服务和残留。
-
-**方式二（手动执行）**：
-
-* **Linux (Debian/Ubuntu/CentOS)**:
-```bash
-systemctl stop cf-probe.service
-systemctl disable cf-probe.service
-rm -f /etc/systemd/system/cf-probe.service /usr/local/bin/cf-probe.sh
-systemctl daemon-reload
-
-```
-
-
-
-
-* **Alpine Linux**:
-  ```bash
-  rc-service cf-probe stop
-  rc-update del cf-probe default
-  rm -f /etc/init.d/cf-probe /usr/local/bin/cf-probe.sh
-
-
-
-* **Windows (PowerShell 管理员模式)**:
-```powershell
-Stop-ScheduledTask -TaskName CFProbeAgent -ErrorAction SilentlyContinue
-Unregister-ScheduledTask -TaskName CFProbeAgent -Confirm:$false -ErrorAction SilentlyContinue
-Remove-Item -Path C:\ProgramData\CFProbe -Recurse -Force -ErrorAction SilentlyContinue
-
-```
-
-
-
-
-*(注：卸载后请在探针后台列表中点击“删除节点”以清理大盘显示。)*
+Windows 节点仍按后台生成的 PowerShell 卸载命令操作。不要照搬旧版只停止 `cf-probe` 的命令，因为当前 Linux Agent 还包含独立的终端服务。
 
 ---
 
