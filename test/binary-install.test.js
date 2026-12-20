@@ -34,8 +34,14 @@ test('后台先下载并验证安装脚本；下载和摘要失败不能继续�
   assert.match(command, /sha256sum -c -/);
   assert.match(command, /--proto-redir/);
   assert.match(command, /gzip -d/);
+  assert.match(command, /CF Monitor 探针维护/);
+  assert.match(command, /从已认证后台重新复制命令/);
+  assert.match(command, /节点配置解码失败/);
   assert.doesNotMatch(command, /curl[^;]+\|\s*(?:ba)?sh/);
   assert.doesNotMatch(command, /--insecure|curl -k|http:\/\//);
+  const bash = process.platform === 'win32' ? 'E:/Git/bin/bash.exe' : '/bin/sh';
+  const result = spawnSync(bash, ['-n'], { input: command, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
   assert.match(await installCommand('http://monitor.example', manifest(), {}), /必须/);
   assert.match(await installCommand('https://monitor.example', null, {}), /尚未/);
 });
@@ -46,6 +52,11 @@ test('生成脚本没有遗留占位符，Shell语法正确，包含双服务回
   assert.doesNotMatch(script, /pip install|python3 -m|nodejs|InsecureSkipVerify/);
   assert.match(script, /health --role probe/);
   assert.match(script, /health --role terminal/);
+  assert.match(script, /快捷菜单：运行 starmt/);
+  assert.match(script, /安装日志：\$LOG/);
+  assert.match(script, /CF Monitor 探针管理/);
+  assert.match(script, /升级探针（后台运行）/);
+  assert.match(script, /查看最近日志/);
   const bash = process.platform === 'win32' ? 'E:/Git/bin/bash.exe' : '/bin/sh';
   const result = spawnSync(bash, ['-n'], { input: script, encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr);

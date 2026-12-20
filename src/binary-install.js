@@ -35,9 +35,13 @@ export async function installCommand(origin, manifest, config, action = 'install
   const compressed = new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer());
   const input = btoa(Array.from(compressed, b => String.fromCharCode(b)).join(''));
   const url = origin + '/install.sh?version=' + manifest.version;
-  // 先落盘并校验脚本；脚本输入独立传递配置，任何下载或校验失败都不执行。
+  // 分步提示并先校验脚本、配置；任何下载或校验失败都不会执行安装器。
   return 'sh -c ' + quote('set -eu; umask 077; d=$(mktemp -d); trap \'rm -rf "$d"\' EXIT HUP INT TERM; '
-    + 'curl --fail --silent --show-error --location --proto \'=https\' --proto-redir \'=https\' --tlsv1.2 --connect-timeout 10 --max-time 60 '
-    + quote(url) + ' -o "$d/install.sh"; printf \'%s  %s\\n\' ' + quote(digest) + ' "$d/install.sh" | sha256sum -c - >/dev/null; '
-    + 'printf %s ' + quote(input) + ' | base64 -d | gzip -d | sh "$d/install.sh"' + (action === 'uninstall' ? ' --uninstall' : ''));
+    + 'printf \'╭─ CF Monitor 探针维护 ─────────────────╮\\n  正在获取并验证固定版本安装脚本…\\n\'; '
+    + 'if ! curl --fail --silent --show-error --location --proto \'=https\' --proto-redir \'=https\' --tlsv1.2 --connect-timeout 10 --max-time 60 '
+    + quote(url) + ' -o "$d/install.sh" 2>"$d/download.err"; then printf \'  × 安装脚本下载失败。请检查网络；若遇到版本冲突，请从已认证后台重新复制命令。\\n\' >&2; exit 1; fi; '
+    + 'if ! printf \'%s  %s\\n\' ' + quote(digest) + ' "$d/install.sh" | sha256sum -c - >/dev/null 2>&1; then printf \'  × 安装脚本校验失败，已停止执行。\\n\' >&2; exit 1; fi; '
+    + 'if ! printf %s ' + quote(input) + ' | base64 -d | gzip -d > "$d/config.json"; then printf \'  × 节点配置解码失败，已停止执行。\\n\' >&2; exit 1; fi; '
+    + 'printf \'  ✓ 校验通过，开始安装；安装期间终端可能重连。\\n\'; '
+    + 'sh "$d/install.sh"' + (action === 'uninstall' ? ' --uninstall' : '') + ' < "$d/config.json"');
 }
