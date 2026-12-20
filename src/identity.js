@@ -2,7 +2,8 @@ import { safeEqual, signTicket, verifyTicket } from './terminal-auth.js';
 
 const encoder = new TextEncoder();
 const schemaReady = new WeakMap();
-const ITERATIONS = 600_000;
+// Cloudflare Workers 的 Web Crypto PBKDF2 上限为 100,000 次迭代。
+const ITERATIONS = 100_000;
 // 仅短暂缓存验证成功的凭据摘要，避免原有 Basic 客户端每次刷新重复做昂贵派生。
 // 缓存不保存口令，含账号版本且最多 128 项；改密码立即失效。
 const verifiedBasic = new Map();

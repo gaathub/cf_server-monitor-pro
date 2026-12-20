@@ -25,6 +25,7 @@ test('已有账号及通信密钥跨环境变量丢失、修改后仍保留，�
   const DB = database();
   const old = { DB, API_SECRET: 'original-secret', ADMIN_USER: '中文用户', ADMIN_PASS: 'initial-password' };
   const first = await loadIdentity(old);
+  assert.equal(first.admin.iterations, 100_000);
   assert.equal(await authenticate(request('中文用户', 'initial-password'), first), true);
   assert.equal([...DB.rows.values()].some(x => x.includes('initial-password')), false);
   const deployed = await loadIdentity({ DB, API_SECRET: '', ADMIN_USER: 'replacement', ADMIN_PASS: 'replacement-password' });
