@@ -1,7 +1,7 @@
-name: 二进制 Agent 构建与验收
+name: 二进制 Agent 构建、验收与发布
 on:
   push:
-    branches: [codex/binary-agent-install]
+    branches: [main, 'codex/**']
     paths:
       - 'agent-go/**'
       - 'src/**'
@@ -15,8 +15,8 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: agent-validation-${{ github.ref }}
-  cancel-in-progress: true
+  group: agent-release-${{ github.ref }}
+  cancel-in-progress: false
 jobs:
   worker:
     runs-on: ubuntu-24.04
@@ -105,20 +105,101 @@ jobs:
   package:
     needs: [linux, worker]
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
       - uses: actions/download-artifact@v4
         with:
           pattern: binary-*
           merge-multiple: true
           path: artifacts
-      - name: 同一提交生成清单与 SHA256
+      - name: 同一提交生成版本清单与 SHA256
         env:
           AGENT_VERSION: ${{ github.sha }}
+          AGENT_BASE_URL: https://github.com/${{ github.repository }}/releases/download/${{ github.sha }}
         run: node scripts/build-agent.mjs
       - uses: actions/upload-artifact@v4
         with:
           name: cfmonitor-${{ github.sha }}
           path: artifacts/
           if-no-files-found: error
-# 仅构建测试制品。没有 release、部署、写仓库权限，也不切换生产下载源。
+  publish-and-deploy:
+    if: github.event_name == 'workflow_dispatch'
+    needs: package
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      AGENT_VERSION: ${{ github.sha }}
+      AGENT_BASE_URL: https://github.com/${{ github.repository }}/releases/download/${{ github.sha }}
+    steps:
+      - name: 确认正式发布分支和 Cloudflare 凭据
+        shell: bash
+        run: |
+          set -eu
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "错误：正式发布只能从 main 分支手动运行。" >&2
+            exit 1
+          fi
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "错误：请先在仓库 Actions Secrets 配置 CLOUDFLARE_API_TOKEN 和 CLOUDFLARE_ACCOUNT_ID。" >&2
+            exit 1
+          fi
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.10.0
+      - run: pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@v4
+        with:
+          name: cfmonitor-${{ github.sha }}
+          path: artifacts
+      - name: 发布固定提交号的 GitHub Release
+        shell: bash
+        run: |
+          set -eu
+          if ! gh release view "$AGENT_VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$AGENT_VERSION" \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "CF Monitor Agent $AGENT_VERSION" \
+              --notes "通过 GitHub Actions 双架构构建和隔离系统验收。产物与 SHA256 清单对应提交 $AGENT_VERSION。"
+          fi
+          gh release upload "$AGENT_VERSION" \
+            artifacts/cfmonitor-linux-amd64 \
+            artifacts/cfmonitor-linux-arm64 \
+            artifacts/manifest.json \
+            artifacts/SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" \
+            --clobber
+      - name: 校验公开 Release 下载文件和摘要
+        shell: bash
+        run: |
+          set -eu
+          check_dir="$RUNNER_TEMP/cfmonitor-release-check"
+          mkdir -p "$check_dir"
+          for name in cfmonitor-linux-amd64 cfmonitor-linux-arm64 manifest.json; do
+            curl --fail --silent --show-error --location --retry 3 --retry-all-errors \
+              "$AGENT_BASE_URL/$name" -o "$check_dir/$name"
+          done
+          cmp artifacts/manifest.json "$check_dir/manifest.json"
+          (cd "$check_dir" && sha256sum -c "$GITHUB_WORKSPACE/artifacts/SHA256SUMS")
+      - name: 部署包含固定版本清单的 Cloudflare Worker
+        shell: bash
+        run: |
+          set -eu
+          manifest=$(node -e "process.stdout.write(JSON.stringify(require('./artifacts/manifest.json')))" )
+          pnpm exec wrangler deploy --keep-vars --message "发布 Linux Agent $AGENT_VERSION" \
+            --var "AGENT_BINARY_MANIFEST:$manifest"

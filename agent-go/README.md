@@ -24,10 +24,14 @@ OpenRC 使用 supervise-daemon、限频重启和可用的 cgroup v2。未开放�
 
 升级会结束原 PTY，不承诺零中断、命令恢复或网络断线时输出的端到端恰好一次投递。浏览器回放仍由原 Worker Room 提供；VPS 不持久保存终端正文。
 
-## 构建与上线边界
+## 构建、验收与发布
 
-GitHub Actions 在 amd64 / arm64 原生 Linux 执行 race 回归，CGO_ENABLED=0 构建，并在 Debian/Ubuntu/Alpine 三种容器中执行真实采集和 PTY 协议测试。ELF 不允许动态加载器。产物只保存 artifacts，不运行正式发布或部署。
+GitHub Actions 在 amd64 / arm64 原生 Linux 执行 race 回归，CGO_ENABLED=0 构建，并在 Debian/Ubuntu/Alpine 三种容器中执行真实采集和 PTY 协议测试。ELF 不允许动态加载器。推送到 main 或 codex 分支只运行验收并保存 artifacts；不会发布 Release 或部署 Worker。
 
-固定清单包含 version（40 位提交）、files 两架构的 name/sha256/bytes。验收后发布者另行上传这批产物，在清单增加包含该提交目录的 HTTPS base_url，再将完整 JSON 设置为服务端 AGENT_BINARY_MANIFEST。未配置时后台显示尚未验收发布，安装入口返回 503；不自动追逐 latest。SHA256 不代替独立发布签名。
+正式发布时，在 GitHub Actions 手动运行“二进制 Agent 构建、验收与发布”，选择 main。全部构建和隔离验收通过后，工作流会用完整提交号创建或更新 GitHub Release，上传 amd64/arm64 程序、manifest.json 和 SHA256SUMS；随后从公开 HTTPS 下载地址回读并核对摘要，最后以 AGENT_BINARY_MANIFEST 部署 Worker。manifest.json 包含 version、带该提交号目录的 HTTPS base_url，以及两架构文件的 name/sha256/bytes。
 
-目前本机完成跨架构编译，Linux 启动/服务/回滚、真实 cgroup 和 24 小时观察仍需验证。不能把交叉编译或容器自检冒充六种完整系统安装、重启和升级验收。
+仓库 Settings → Secrets and variables → Actions 需要配置 CLOUDFLARE_API_TOKEN 和 CLOUDFLARE_ACCOUNT_ID。API Token 应限于目标 Cloudflare 账户并具有部署 Workers 所需权限。发布任务仅在手动从 main 启动时执行；普通推送只构建测试，不发布或部署。部署使用 --keep-vars 保留控制台已有变量和密钥。失败时工作流会停止并显示失败步骤；现有 D1 agent_secret 不由发布流程修改。
+
+SHA256 用于检测下载内容是否匹配清单，不代替独立发布签名。
+
+CI 对双架构和 Debian/Ubuntu/Alpine 六种隔离环境执行真实安装、服务、升级、回滚与 PTY 验收；这不代表真实 VPS 的开机启动、断电恢复、生产后端行为或 24 小时观察已完成。
