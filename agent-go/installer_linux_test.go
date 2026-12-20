@@ -60,6 +60,9 @@ func TestInstallerLifecycle(t *testing.T) {
 	})
 	var reports atomic.Int64
 	var badDownload atomic.Bool
+	upgradeMarker := "/var/lib/cfmonitor-ci/upgrade-independent"
+	upgradeInstaller := "#!/bin/sh\nsleep 3\ntouch " + upgradeMarker + "\n"
+	upgradeDigest := sha256.Sum256([]byte(upgradeInstaller))
 	// 失败制品的摘要正确且本地自检正常，但常驻服务无法启动，用来验证真正的启动回滚。
 	broken := []byte("#!/bin/sh\ncase \"$1\" in probe|terminal) exit 42;; *) exec '" + goodPath + "' \"$@\";; esac\n")
 	mux := http.NewServeMux()
@@ -69,6 +72,17 @@ func TestInstallerLifecycle(t *testing.T) {
 		} else {
 			w.Write(good)
 		}
+	})
+	mux.HandleFunc("/agent/upgrade-manifest", func(w http.ResponseWriter, r *http.Request) {
+		var payload struct {
+			ID     string `json:"id"`
+			Secret string `json:"secret"`
+		}
+		if json.NewDecoder(r.Body).Decode(&payload) != nil || payload.ID != "ci-install" || payload.Secret != "ci-only-secret" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		json.NewEncoder(w).Encode(upgradeReply{Version: "ffffffffffffffffffffffffffffffffffffffff", Installer: upgradeInstaller, SHA256: hex.EncodeToString(upgradeDigest[:])})
 	})
 	mux.HandleFunc("/update", func(w http.ResponseWriter, r *http.Request) {
 		var payload struct {
@@ -188,8 +202,8 @@ func TestInstallerLifecycle(t *testing.T) {
 		deadline := time.Now().Add(20 * time.Second)
 		interrupted := false
 		for time.Now().Before(deadline) {
-			installed, _ := os.ReadFile("/usr/local/bin/cfmonitor")
-			_, pending := os.Stat("/var/lib/cfmonitor/pending-upgrade")
+			installed, _ := os.ReadFile("/opt/cfmonitor/cfmonitor")
+			_, pending := os.Stat("/opt/cfmonitor/pending-upgrade")
 			if pending == nil && bytes.Equal(installed, binary) {
 				interrupted = true
 				break
@@ -219,7 +233,7 @@ func TestInstallerLifecycle(t *testing.T) {
 		if reports.Load() == 0 {
 			t.Fatal("没有实际指标上报")
 		}
-		checkFile("/usr/local/bin/cfmonitor", good)
+		checkFile("/opt/cfmonitor/cfmonitor", good)
 		info, _ := os.Stat(defaultConfig)
 		if info == nil || info.Mode().Perm() != 0600 {
 			t.Fatal("配置权限未收紧")
@@ -241,7 +255,7 @@ func TestInstallerLifecycle(t *testing.T) {
 		if ok {
 			t.Fatal("摘要错误仍安装成功")
 		}
-		checkFile("/usr/local/bin/cfmonitor", good)
+		checkFile("/opt/cfmonitor/cfmonitor", good)
 		checkFile(defaultConfig, savedConfig)
 	})
 	t.Run("终端停止不影响指标", func(t *testing.T) {
@@ -273,6 +287,43 @@ func TestInstallerLifecycle(t *testing.T) {
 				t.Fatal("终端重新启动后没有恢复实际控制握手")
 			}
 			time.Sleep(200 * time.Millisecond)
+		}
+	})
+	t.Run("网页终端服务停止后独立升级任务仍继续", func(t *testing.T) {
+		os.Remove(upgradeMarker)
+		var launch *exec.Cmd
+		if _, err := os.Stat("/etc/alpine-release"); err == nil {
+			launch = exec.Command("start-stop-daemon", "--start", "--background", "--make-pidfile", "--pidfile", "/run/cfmonitor-upgrade-test.pid", "--exec", goodPath, "--", "upgrade", "--config", defaultConfig)
+		} else {
+			launch = exec.Command("systemd-run", "--unit=cfmonitor-upgrade-test", "--collect", "--no-block", goodPath, "upgrade", "--config", defaultConfig)
+		}
+		if output, err := launch.CombinedOutput(); err != nil {
+			t.Fatalf("独立后台任务未启动：%s", output)
+		}
+		time.Sleep(500 * time.Millisecond)
+		var stop, start *exec.Cmd
+		if _, err := os.Stat("/etc/alpine-release"); err == nil {
+			stop = exec.Command("rc-service", "cfmon-term", "stop")
+			start = exec.Command("rc-service", "cfmon-term", "start")
+		} else {
+			stop = exec.Command("systemctl", "stop", "cfmon-term")
+			start = exec.Command("systemctl", "start", "cfmon-term")
+		}
+		if output, err := stop.CombinedOutput(); err != nil {
+			t.Fatal(string(output))
+		}
+		deadline := time.Now().Add(12 * time.Second)
+		for time.Now().Before(deadline) {
+			if _, err := os.Stat(upgradeMarker); err == nil {
+				break
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		if _, err := os.Stat(upgradeMarker); err != nil {
+			t.Fatal("终端服务停止后升级任务没有完成")
+		}
+		if output, err := start.CombinedOutput(); err != nil {
+			t.Fatal(string(output))
 		}
 	})
 	t.Run("短时空闲资源观测并保留原始证据", func(t *testing.T) {
@@ -386,14 +437,14 @@ func TestInstallerLifecycle(t *testing.T) {
 		badDownload.Store(true)
 		runInstall(broken, []byte("{}"), false, true)
 		badDownload.Store(false)
-		if _, err := os.Stat("/var/lib/cfmonitor/pending-upgrade"); err != nil {
+		if _, err := os.Stat("/opt/cfmonitor/pending-upgrade"); err != nil {
 			t.Fatal("强杀后未保留待恢复事务")
 		}
 		ok, output := runInstall(good, []byte("{}"), false)
 		if !ok || !strings.Contains(output, "发现上次中断的切换") {
 			t.Fatal(output)
 		}
-		checkFile("/usr/local/bin/cfmonitor", good)
+		checkFile("/opt/cfmonitor/cfmonitor", good)
 		checkFile(defaultConfig, savedConfig)
 	})
 	t.Run("服务无法启动自动恢复旧版及真实握手", func(t *testing.T) {
@@ -406,7 +457,7 @@ func TestInstallerLifecycle(t *testing.T) {
 		if !strings.Contains(output, "旧版本文件、服务和后端握手已恢复") {
 			t.Fatal(output)
 		}
-		checkFile("/usr/local/bin/cfmonitor", good)
+		checkFile("/opt/cfmonitor/cfmonitor", good)
 		checkFile(defaultConfig, savedConfig)
 	})
 	t.Run("修复后只保留三份变更备份", func(t *testing.T) {
@@ -414,28 +465,35 @@ func TestInstallerLifecycle(t *testing.T) {
 		if !ok {
 			t.Fatal(output)
 		}
-		entries, err := os.ReadDir("/var/lib/cfmonitor/backups")
+		entries, err := os.ReadDir("/opt/cfmonitor/backups")
 		if err != nil || len(entries) > 3 {
 			t.Fatalf("备份数量不正确：%d", len(entries))
 		}
-		if _, err := os.Stat("/var/lib/cfmonitor/pending-upgrade"); !os.IsNotExist(err) {
+		if _, err := os.Stat("/opt/cfmonitor/pending-upgrade"); !os.IsNotExist(err) {
 			t.Fatal("成功后仍遗留中断事务")
 		}
-		staging, err := filepath.Glob("/var/lib/cfmonitor/.install.*")
+		staging, err := filepath.Glob("/opt/cfmonitor/.install.*")
 		if err != nil || len(staging) != 0 {
 			t.Fatalf("恢复后遗留私有暂存：%v", staging)
 		}
 	})
-	t.Run("卸载保留配置且移除双服务", func(t *testing.T) {
+	t.Run("卸载清除集中目录及双服务", func(t *testing.T) {
 		cmd := exec.Command("sh", filepath.Join(directory, "install.sh"), "--uninstall")
 		output, err := cmd.CombinedOutput()
 		if err != nil {
 			t.Fatal(string(output))
 		}
-		if _, err := os.Stat("/usr/local/bin/cfmonitor"); !os.IsNotExist(err) {
+		if _, err := os.Stat("/opt/cfmonitor"); !os.IsNotExist(err) {
 			t.Fatal("卸载后仍有程序文件")
 		}
-		checkFile(defaultConfig, savedConfig)
+		if _, err := os.Stat(defaultConfig); !os.IsNotExist(err) {
+			t.Fatal("卸载后探针配置未随集中目录清理")
+		}
+		for _, command := range []string{"/usr/local/bin/cfmonitor", "/usr/local/bin/starmt"} {
+			if _, err := os.Lstat(command); !os.IsNotExist(err) {
+				t.Fatalf("卸载后仍有命令入口：%s", command)
+			}
+		}
 		for _, service := range []string{"cf-probe", "cfmon-term"} {
 			var status *exec.Cmd
 			if _, err := os.Stat("/etc/alpine-release"); err == nil {

@@ -9,7 +9,7 @@ const source = readFileSync(new URL('../src/binary-install.js', import.meta.url)
   .replace(/^import .*;\r?\n/, '').replaceAll('export ', '');
 const context = vm.createContext({
   installer: readFileSync(new URL('../agent-go/install.sh', import.meta.url), 'utf8'),
-  URL, crypto, TextEncoder, Uint8Array, btoa,
+  URL, crypto, TextEncoder, Uint8Array, btoa, Blob, CompressionStream, Response,
 });
 vm.runInContext(source + '\nglobalThis.api = { binaryManifest, installScript, installCommand };', context);
 const { binaryManifest, installScript, installCommand } = context.api;
@@ -33,6 +33,7 @@ test('后台先下载并验证安装脚本；下载和摘要失败不能继续�
   const command = await installCommand('https://monitor.example', manifest(), { node_id: 'example', secret: 'test-only' });
   assert.match(command, /sha256sum -c -/);
   assert.match(command, /--proto-redir/);
+  assert.match(command, /gzip -d/);
   assert.doesNotMatch(command, /curl[^;]+\|\s*(?:ba)?sh/);
   assert.doesNotMatch(command, /--insecure|curl -k|http:\/\//);
   assert.match(await installCommand('http://monitor.example', manifest(), {}), /必须/);

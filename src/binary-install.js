@@ -32,11 +32,12 @@ export async function installCommand(origin, manifest, config, action = 'install
   if (new URL(origin).protocol !== 'https:') return '正式安装必须从证书有效的 HTTPS 管理页面复制命令。';
   const digest = await sha256(installScript(manifest));
   const bytes = new TextEncoder().encode(JSON.stringify(config));
-  const input = btoa(Array.from(bytes, b => String.fromCharCode(b)).join(''));
+  const compressed = new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer());
+  const input = btoa(Array.from(compressed, b => String.fromCharCode(b)).join(''));
   const url = origin + '/install.sh?version=' + manifest.version;
   // 先落盘并校验脚本；脚本输入独立传递配置，任何下载或校验失败都不执行。
   return 'sh -c ' + quote('set -eu; umask 077; d=$(mktemp -d); trap \'rm -rf "$d"\' EXIT HUP INT TERM; '
     + 'curl --fail --silent --show-error --location --proto \'=https\' --proto-redir \'=https\' --tlsv1.2 --connect-timeout 10 --max-time 60 '
     + quote(url) + ' -o "$d/install.sh"; printf \'%s  %s\\n\' ' + quote(digest) + ' "$d/install.sh" | sha256sum -c - >/dev/null; '
-    + 'printf %s ' + quote(input) + ' | base64 -d | sh "$d/install.sh"' + (action === 'uninstall' ? ' --uninstall' : ''));
+    + 'printf %s ' + quote(input) + ' | base64 -d | gzip -d | sh "$d/install.sh"' + (action === 'uninstall' ? ' --uninstall' : ''));
 }

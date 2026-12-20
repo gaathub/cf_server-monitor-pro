@@ -25,7 +25,7 @@ func main() {
 }
 func run(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("请选择 probe、terminal、health、configure、self-test 或 version")
+		return fmt.Errorf("请选择 probe、terminal、health、configure、upgrade、self-test 或 version")
 	}
 	mode := args[0]
 	if mode == "version" || mode == "--version" {
@@ -68,6 +68,9 @@ func run(args []string) error {
 	}
 	if mode == "self-test" {
 		return platformSelfTest()
+	}
+	if mode == "upgrade" {
+		return runUpgrade(*path)
 	}
 	if mode != "probe" && mode != "terminal" && mode != "health" && mode != "limits" {
 		return fmt.Errorf("未知运行模式")

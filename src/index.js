@@ -253,6 +253,25 @@ async function handleRequest(request, env, ctx, updateAttempt = 0) {
       try { return new URL(origin).host === target.host; } catch { return false; }
     };
 
+    // 节点菜单使用既有节点通信密钥取得升级脚本；不签发额外票据。
+    if (request.method === 'POST' && url.pathname === '/agent/upgrade-manifest') {
+      try {
+        const data = await request.json();
+        if (!env.API_SECRET || data.secret !== env.API_SECRET || typeof data.id !== 'string' || !data.id || data.id.length > 64) {
+          return new Response('Unauthorized', { status: 401 });
+        }
+        const node = await env.DB.prepare('SELECT id FROM servers WHERE id = ?').bind(data.id).first();
+        if (!node) return new Response('Node not found', { status: 404 });
+        const manifest = binaryManifest(env);
+        if (!manifest) return new Response('固定二进制版本尚未发布', { status: 503 });
+        const script = installScript(manifest);
+        const digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(script))), b => b.toString(16).padStart(2, '0')).join('');
+        return Response.json({ version: manifest.version, installer: script, sha256: digest }, {
+          headers: { 'Cache-Control': 'no-store' },
+        });
+      } catch { return new Response('升级清单不可用', { status: 503 }); }
+    }
+
     // ==========================================
     // 在线人群票据与 WebSocket（动态频率）
     // ==========================================

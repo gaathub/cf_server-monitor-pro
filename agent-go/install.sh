@@ -7,12 +7,16 @@ URL_AMD64=@URL_AMD64@
 SHA_AMD64=@SHA_AMD64@
 URL_ARM64=@URL_ARM64@
 SHA_ARM64=@SHA_ARM64@
-BIN=/usr/local/bin/cfmonitor
-CONFIG=/etc/cfmonitor/config.json
-BACKUPS=/var/lib/cfmonitor/backups
+ROOT=/opt/cfmonitor
+BIN=$ROOT/cfmonitor
+CONFIG=$ROOT/config.json
+BACKUPS=$ROOT/backups
 LOCK=/run/cfmonitor-install.lock
-LOG=/var/log/cfmonitor/install.log
-PENDING=/var/lib/cfmonitor/pending-upgrade
+LOG=$ROOT/install.log
+PENDING=$ROOT/pending-upgrade
+LEGACY_BACKUPS=/var/lib/cfmonitor/backups
+LEGACY_PENDING=/var/lib/cfmonitor/pending-upgrade
+PENDING_FILE=$PENDING
 TMP=
 BACKUP=
 SWITCHED=0
@@ -51,7 +55,7 @@ restore() {
   if [ -x "$BIN" ] && [ -f "$CONFIG" ]; then
     if ! wait_health; then say '错误：旧版本文件已恢复，但后端握手尚未恢复。'; return 1; fi
     say '旧版本文件、服务和后端握手已恢复。'
-  else say '旧版 Shell/Python 服务已恢复；请在面板确认旧节点上报和终端，不冒充业务验收通过。'; fi
+  else say '旧版服务及其原有文件已恢复；请在面板确认节点上报和终端，不冒充业务验收通过。'; fi
 }
 finish() {
   result=$?
@@ -96,30 +100,36 @@ case "$ID" in
   *) echo '本轮仅支持 Debian、Ubuntu、Alpine；未修改系统。' >&2; exit 1 ;;
 esac
 [ -c /dev/ptmx ] && [ -d /dev/pts ] || { echo '缺少交互终端 /dev/pts，请检查容器配置。' >&2; exit 1; }
+mkdir -p "$ROOT"
+chmod 700 "$ROOT"
+if [ ! -f "$LOG" ] && [ -f /var/log/cfmonitor/install.log ]; then cp -p /var/log/cfmonitor/install.log "$LOG"; fi
 if ! mkdir "$LOCK" 2>/dev/null; then
   if [ -r "$LOCK/pid" ] && ! kill -0 "$(cat "$LOCK/pid")" 2>/dev/null; then
     rm -f "$LOCK/pid"; rmdir "$LOCK"; mkdir "$LOCK"
   else echo '另一个安装正在运行，或安装锁需要人工检查。' >&2; exit 1; fi
 fi
 echo "$$" > "$LOCK/pid"
-mkdir -p /var/log/cfmonitor
-chmod 700 /var/log/cfmonitor
 [ ! -f "$LOG" ] || [ "$(wc -c < "$LOG")" -lt 65536 ] || mv -f "$LOG" "$LOG.previous"
 trap finish EXIT
 trap 'exit 1' HUP INT TERM
 say "开始固定版本 $CFMON_RELEASE_VERSION；系统 $ID；架构 $ARCH；服务管理 $MANAGER。"
 STEP=检查上次中断的升级
-if [ -r "$PENDING" ]; then
-  BACKUP=$(cat "$PENDING")
-  case "$BACKUP" in "$BACKUPS"/*) [ -f "$BACKUP/changed" ] ;; *) say '中断记录路径无效，拒绝修改系统。'; exit 1 ;; esac
+if [ -r "$PENDING" ]; then BACKUP=$(cat "$PENDING");
+elif [ -r "$LEGACY_PENDING" ]; then PENDING_FILE=$LEGACY_PENDING; BACKUP=$(cat "$LEGACY_PENDING"); fi
+if [ -n "$BACKUP" ]; then
+  case "$BACKUP" in
+    "$BACKUPS"/*) [ -f "$BACKUP/changed" ] ;;
+    "$LEGACY_BACKUPS"/*) [ -f "$BACKUP/changed" ] ;;
+    *) say '中断记录路径无效，拒绝修改系统。'; exit 1 ;;
+  esac
   say '发现上次中断的切换，先恢复旧版本再继续。'
   restore || exit 1
-  rm -f "$PENDING"
+  rm -f "$PENDING_FILE"
   BACKUP=
 fi
 if [ "${1:-}" = --uninstall ]; then
   STEP=卸载双服务
-  say '正在停止两个服务；现有终端 Shell 会结束，配置、备份和云端历史会保留。'
+  say '正在停止两个服务；现有终端 Shell 会结束，本地探针目录和配置将删除，云端流量会保留。'
   for role in cf-probe cfmon-term; do
     service_action stop "$role" >/dev/null 2>&1 || :
     if [ "$MANAGER" = systemd ]; then
@@ -134,8 +144,13 @@ if [ "${1:-}" = --uninstall ]; then
   done
   [ "$MANAGER" != systemd ] || systemctl daemon-reload
   rm -f "$BIN" /run/cfmonitor/probe.json /run/cfmonitor/terminal.json
+  rm -f /usr/local/bin/cfmonitor /usr/local/bin/starmt
+  rm -f /etc/cfmonitor/config.json /var/lib/cfmonitor/pending-upgrade /var/log/cfmonitor/install.log /var/log/cfmonitor/install.log.previous
+  rm -rf /var/lib/cfmonitor/backups
+  rmdir /etc/cfmonitor /var/lib/cfmonitor /var/log/cfmonitor 2>/dev/null || :
+  rm -rf "$ROOT"
   COMPLETE=1
-  say '双服务及 Go 程序已卸载；私有配置、版本备份、云端流量及系统运行环境未删除。'
+  echo '双服务、探针目录、配置、本地备份及命令入口已卸载；云端流量和系统运行环境未删除。'
   exit 0
 fi
 STEP=检查基础下载工具
@@ -144,14 +159,15 @@ if ! command -v curl >/dev/null || ! command -v sha256sum >/dev/null || [ ! -s /
   if [ "$MANAGER" = openrc ]; then apk add --no-cache curl ca-certificates coreutils;
   else apt-get update && apt-get install -y --no-install-recommends curl ca-certificates coreutils; fi
 fi
-mkdir -p /var/lib/cfmonitor
-chmod 700 /var/lib/cfmonitor
+mkdir -p "$BACKUPS" /run/cfmonitor
+chmod 700 "$ROOT" "$BACKUPS" /run/cfmonitor
 # 已持有安装锁，清理上次强制中断留下的私有暂存；不触碰配置和备份。
-for directory in /var/lib/cfmonitor/.install.*; do
+for directory in "$ROOT"/.install.*; do
   [ -d "$directory" ] || continue
   rm -rf "$directory"
 done
-TMP=$(mktemp -d /var/lib/cfmonitor/.install.XXXXXXXX)
+TMP=$(mktemp -d "$ROOT"/.install.XXXXXXXX)
+cp "$0" "$TMP/installer.sh"
 STEP=下载和校验程序
 curl --fail --show-error --silent --location --proto '=https' --proto-redir '=https' --tlsv1.2 \
   --connect-timeout 10 --max-time 180 --retry 2 --max-filesize 33554432 "$DOWNLOAD" -o "$TMP/cfmonitor"
@@ -162,11 +178,12 @@ chmod 700 "$TMP/cfmonitor"
 "$TMP/cfmonitor" self-test
 STEP=验证配置
 if [ -f "$CONFIG" ]; then cp -p "$CONFIG" "$TMP/config.json";
+elif [ -f /etc/cfmonitor/config.json ]; then cp -p /etc/cfmonitor/config.json "$TMP/config.json";
 elif [ -f /etc/cfmon-term/config.json ]; then cp -p /etc/cfmon-term/config.json "$TMP/config.json"; fi
 # 新安装从后台接收完整身份；升级/修复可传 {}，保留原配置和网卡规则。
 "$TMP/cfmonitor" configure --config "$TMP/config.json"
-mkdir -p /etc/cfmonitor "$BACKUPS" /run/cfmonitor
-chmod 700 /etc/cfmonitor /var/lib/cfmonitor "$BACKUPS" /run/cfmonitor
+mkdir -p "$BACKUPS" /run/cfmonitor
+chmod 700 "$ROOT" "$BACKUPS" /run/cfmonitor
 STEP=生成独立服务
 # limits 只输出经 Go 校验的两个整数，不输出密钥；不执行配置中任意文本。
 "$TMP/cfmonitor" limits --config "$TMP/config.json" > "$TMP/limits"
@@ -227,6 +244,50 @@ start_pre() {
 EOF
   done
 fi
+cat > "$TMP/starmt" <<'EOF'
+#!/bin/sh
+ROOT=/opt/cfmonitor
+BIN=$ROOT/cfmonitor
+CONFIG=$ROOT/config.json
+INSTALLER=$ROOT/installer.sh
+LOG=$ROOT/upgrade.log
+while :; do
+  printf '\nCF Monitor 探针管理\n1) 升级探针\n2) 卸载探针\n3) 查看最近日志\n0) 退出\n请选择：'
+  IFS= read -r choice || exit 0
+  case "$choice" in
+    1)
+      if [ "$(id -u)" != 0 ]; then echo '请使用 root 或 sudo 运行 starmt。'; continue; fi
+      if [ -d /run/systemd/system ]; then
+        if systemctl is-active --quiet cfmonitor-upgrade.service; then echo '升级任务已在运行。';
+        else systemd-run --unit=cfmonitor-upgrade --collect --no-block "$BIN" upgrade --config "$CONFIG" >>"$LOG" 2>&1 && echo '升级已在系统后台启动；可重新运行 starmt 查看日志。'; fi
+      elif command -v start-stop-daemon >/dev/null 2>&1; then
+        if [ -r "$ROOT/upgrade.pid" ] && kill -0 "$(cat "$ROOT/upgrade.pid")" 2>/dev/null; then echo '升级任务已在运行。';
+        else rm -f "$ROOT/upgrade.pid"; start-stop-daemon --start --background --make-pidfile --pidfile "$ROOT/upgrade.pid" --exec "$BIN" -- upgrade --config "$CONFIG" >>"$LOG" 2>&1 && echo '升级已在系统后台启动；可重新运行 starmt 查看日志。'; fi
+      else echo '找不到可用的系统后台任务管理器。'; fi
+      ;;
+    2)
+      if [ "$(id -u)" != 0 ]; then echo '请使用 root 或 sudo 运行 starmt。'; continue; fi
+      printf '这会删除探针、配置和本地备份，确认卸载请输入 yes：'
+      IFS= read -r confirm || exit 0
+      [ "$confirm" = yes ] || { echo '已取消。'; continue; }
+      if [ -d /run/systemd/system ]; then
+        systemd-run --unit=cfmonitor-uninstall --collect --no-block /bin/sh "$INSTALLER" --uninstall && echo '卸载任务已交给系统后台执行。'
+      elif command -v start-stop-daemon >/dev/null 2>&1; then
+        start-stop-daemon --start --background --exec /bin/sh -- "$INSTALLER" --uninstall && echo '卸载任务已交给系统后台执行。'
+      else echo '找不到可用的系统后台任务管理器。'; fi
+      exit 0
+      ;;
+    3)
+      if [ -d /run/systemd/system ]; then journalctl -u cfmonitor-upgrade -n 40 --no-pager 2>/dev/null || echo '暂无 systemd 升级日志。';
+      elif [ -f "$LOG" ]; then tail -n 40 "$LOG"; else echo '尚无升级日志。'; fi
+      ;;
+    0) exit 0 ;;
+    *) echo '请输入 0、1、2 或 3。' ;;
+  esac
+done
+EOF
+ln -s "$BIN" "$TMP/cfmonitor-link"
+ln -s "$ROOT/starmt-menu" "$TMP/starmt-link"
 STEP=备份本次变化文件
 BACKUP="$BACKUPS/$(date -u '+%Y%m%dT%H%M%SZ')-$$"
 mkdir "$BACKUP"
@@ -241,10 +302,14 @@ for role in cf-probe cfmon-term; do
   fi
 done
 # 白名单路径，不遍历或备份整个项目/系统。缺失标记支持首次安装失败撤销。
-for pair in "cfmonitor:$BIN" "config.json:$CONFIG" "cf-probe:$SERVICE_DIR/cf-probe" "cfmon-term:$SERVICE_DIR/cfmon-term"; do
+for pair in "cfmonitor:$BIN" "config.json:$CONFIG" "installer.sh:$ROOT/installer.sh" "starmt:$ROOT/starmt-menu" "cfmonitor-link:/usr/local/bin/cfmonitor" "starmt-link:/usr/local/bin/starmt" "cf-probe:$SERVICE_DIR/cf-probe" "cfmon-term:$SERVICE_DIR/cfmon-term"; do
   from=${pair%%:*}; path=${pair#*:}
   [ "$MANAGER" != systemd ] || case "$from" in cf-probe|cfmon-term) path="$path.service";; esac
-  if [ -f "$path" ] && cmp -s "$TMP/$from" "$path"; then continue; fi
+  case "$from" in
+    cfmonitor-link) [ -L "$path" ] && [ "$(readlink "$path")" = "$BIN" ] && continue ;;
+    starmt-link) [ -L "$path" ] && [ "$(readlink "$path")" = "$ROOT/starmt-menu" ] && continue ;;
+    *) [ -f "$path" ] && cmp -s "$TMP/$from" "$path" && continue ;;
+  esac
   printf '%s\n' "$path" >> "$BACKUP/changed"
   mkdir -p "$BACKUP$(dirname "$path")"
   if [ -f "$path" ]; then cp -p "$path" "$BACKUP$path"; else : > "$BACKUP$path.absent"; fi
@@ -261,11 +326,18 @@ while IFS= read -r path; do
   case "$path" in
     "$BIN") from=cfmonitor; mode=755 ;;
     "$CONFIG") from=config.json; mode=600 ;;
+    "$ROOT/installer.sh") from=installer.sh; mode=700 ;;
+    "$ROOT/starmt-menu") from=starmt; mode=700 ;;
+    /usr/local/bin/cfmonitor) from=cfmonitor-link; mode=777 ;;
+    /usr/local/bin/starmt) from=starmt-link; mode=777 ;;
     */cf-probe|*/cf-probe.service) from=cf-probe; mode=755 ;;
     */cfmon-term|*/cfmon-term.service) from=cfmon-term; mode=755 ;;
     *) say '备份路径无效，拒绝继续。'; exit 1 ;;
   esac
-  install -m "$mode" "$TMP/$from" "$path.new"
+  case "$from" in
+    cfmonitor-link|starmt-link) cp -P "$TMP/$from" "$path.new" ;;
+    *) install -m "$mode" "$TMP/$from" "$path.new" ;;
+  esac
   mv -f "$path.new" "$path"
 done < "$BACKUP/changed"
 if [ "$MANAGER" = systemd ]; then
@@ -300,5 +372,11 @@ for directory in $(find "$BACKUPS" -mindepth 1 -maxdepth 1 -type d | sort -r); d
   fi
 done
 COMPLETE=1
+rm -f /etc/cfmonitor/config.json
+ rmdir /etc/cfmonitor 2>/dev/null || :
+rm -f /var/lib/cfmonitor/pending-upgrade /var/log/cfmonitor/install.log /var/log/cfmonitor/install.log.previous
+rm -rf /var/lib/cfmonitor/backups
+rmdir /var/lib/cfmonitor /var/log/cfmonitor 2>/dev/null || :
 say "安装/升级/修复完成：$CFMON_RELEASE_VERSION；两个服务的实际后端握手已确认。"
+say '程序、配置、管理脚本和本地备份集中在 /opt/cfmonitor；starmt 与 cfmonitor 命令为兼容入口。'
 say '旧 Python 运行目录如存在，会保留供旧版回滚；本安装不安装或卸载系统 Python。'

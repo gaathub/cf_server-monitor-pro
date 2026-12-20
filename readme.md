@@ -74,10 +74,10 @@
 2. 后台 **节点列表** 添加节点，选择 Linux（Debian/Ubuntu）、Alpine 或 Windows 对应环境。
 3. Linux/Alpine 节点：复制最新安装命令，在目标 VPS 以 `root` 或 `sudo` 执行。命令会下载固定版本安装脚本并校验 SHA256，再安装 amd64/arm64 对应程序。
 4. 等待命令输出“安装/升级/修复完成”以及两个服务握手成功；回到面板确认节点在线，并实际打开终端验证。
-5. 以后每次发布新 Agent 后，重新从后台复制该节点命令并在 VPS 执行。Release/Worker 部署不会推送或远程执行 VPS 升级。
+5. 已安装的旧版节点需先重新执行一次新版后台安装命令，完成迁移并安装 `starmt`；之后每次发布新 Agent，只需在 VPS 终端运行 `starmt` 并选择升级。也可继续重新复制后台节点命令手动升级。Release/Worker 部署不会推送或远程执行 VPS 升级。
 6. Windows 节点继续使用面板生成的 PowerShell 指标安装命令；当前不提供 Windows 网页终端。
 
-Linux Agent 以两个独立服务运行：`cf-probe` 负责指标，`cfmon-term` 负责 PTY 终端。VPS 无需安装 Python、pip、Node.js 或 Go。升级会重启服务并结束正在运行的终端 Shell；配置和云端历史保留。安装器失败时会尝试恢复旧服务；强制中断留下的事务在下一次安装时先恢复再继续。
+Linux Agent 以两个独立服务运行：`cf-probe` 负责指标，`cfmon-term` 负责 PTY 终端。探针程序、配置、升级脚本和本地备份集中在 `/opt/cfmonitor`，通过 `starmt` 菜单升级、卸载或查看日志。升级任务由 systemd 独立单元或 OpenRC 后台进程运行，即使重启终端服务导致网页终端断开，任务仍会继续。升级会重启服务并结束正在运行的终端 Shell；升级保留配置和云端历史，卸载会删除本地探针配置及备份。安装器失败时会尝试恢复旧服务；强制中断留下的事务在下一次安装时先恢复再继续。
 
 ### 本地开发与手动部署（可选）
 
@@ -98,7 +98,7 @@ pnpm build
 - **新增 GitHub Secrets 后发布仍提示缺凭据**：确认名称准确为 `CLOUDFLARE_API_TOKEN`、`CLOUDFLARE_ACCOUNT_ID`，Secrets 加在正确仓库的 Actions 范围，并从 `main` 手动重跑。
 - **构建绿色但 Release job 是 Skipped**：这是 push 验收流程的预期结果；要发布需在 Actions 手动 Run workflow 并选择 `main`。
 - **Release 已存在但 VPS 安装显示旧版本**：确认 `publish-and-deploy` 成功并重新从后台复制安装命令；旧 VPS 不会自动升级。
-- **安装日志先说恢复旧版，随后又说安装完成**：安装器发现之前被中断的切换，会先回滚到旧版本再继续当前安装。以最后的安装完成及两个握手结果判断本次是否成功；若最终出现“安装失败”或服务握手未确认，检查 VPS 的 `/var/log/cfmonitor/install.log` 和 systemd/OpenRC 服务日志。
+- **安装日志先说恢复旧版，随后又说安装完成**：安装器发现之前被中断的切换，会先回滚到旧版本再继续当前安装。以最后的安装完成及两个握手结果判断本次是否成功；若最终出现“安装失败”或服务握手未确认，检查 VPS 的 `/opt/cfmonitor/install.log` 和 systemd/OpenRC 服务日志。
 
 ## 功能概览
 
@@ -357,7 +357,7 @@ window.addEventListener('click', () => {
 
 ## 卸载节点 Agent
 
-优先在后台节点列表复制该节点的 **一键卸载** 命令，并在对应 Linux/Alpine VPS 上以 root 执行。卸载会停止并移除 `cf-probe`、`cfmon-term` 两个服务和 Go 程序；配置、备份目录以及云端 D1 流量历史会保留。卸载后可再从后台删除节点记录。
+Linux/Alpine VPS 可运行 `starmt`，选择“卸载探针”，并输入 `yes` 确认。卸载会停止并移除 `cf-probe`、`cfmon-term` 两个服务、`/opt/cfmonitor` 下的程序/配置/备份及命令入口；Cloudflare D1 流量历史和系统软件包会保留。也可以在后台节点列表复制该节点的一键卸载命令执行。卸载后可再从后台删除节点记录。
 
 Windows 节点仍按后台生成的 PowerShell 卸载命令操作。不要照搬旧版只停止 `cf-probe` 的命令，因为当前 Linux Agent 还包含独立的终端服务。
 

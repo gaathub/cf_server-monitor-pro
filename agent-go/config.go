@@ -10,7 +10,7 @@ import (
 	"strings"
 )
 
-const defaultConfig = "/etc/cfmonitor/config.json"
+const defaultConfig = "/opt/cfmonitor/config.json"
 
 // Config 同一个程序的两个进程共用配置，但运行和故障恢复相互独立。
 type Config struct {

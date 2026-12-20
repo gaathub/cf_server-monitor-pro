@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
+import { webcrypto } from 'node:crypto';
 import { trafficUpdate } from '../src/traffic.js';
 import { loadIdentity, authenticate, changeLogin, loginCookie } from '../src/identity.js';
 
@@ -10,13 +11,22 @@ const source = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8')
   .replace(/^import[\s\S]*?;\r?\n/gm, '')
   .replace('export { PresenceHub, AgentHub, TerminalRoom };', '')
   .replace('export default ', 'globalThis.worker = ');
+const installerSource = readFileSync(new URL('../src/binary-install.js', import.meta.url), 'utf8')
+  .replace(/^import .*;\r?\n/, '').replaceAll('export ', '');
+const installerContext = vm.createContext({
+  installer: readFileSync(new URL('../agent-go/install.sh', import.meta.url), 'utf8'),
+  URL, crypto: webcrypto, TextEncoder, Uint8Array, btoa, Blob, CompressionStream, Response,
+});
+vm.runInContext(installerSource + '\nglobalThis.helpers = { binaryManifest, installScript };', installerContext);
+const { binaryManifest, installScript } = installerContext.helpers;
 
-function harness({ agent = false, opened = { opened: true }, identityLoader = loadIdentity, logger = console } = {}) {
+function harness({ agent = false, opened = { opened: true }, identityLoader = loadIdentity, logger = console, manifest = null } = {}) {
   const calls = [];
   const identityRows = new Map();
   const state = { meta: { node: 'node', cols: 80, rows: 24, agentInstance: 'boot-id' }, agent };
   const env = {
     API_SECRET: 'test-password',
+    ...(manifest ? { AGENT_BINARY_MANIFEST: JSON.stringify(manifest) } : {}),
     DB: { prepare(sql) { return {
       bind(...values) { this.args = values; return this; },
       async first() { return sql.includes('runtime_identity') ? (identityRows.has(this.args[0]) ? { value: identityRows.get(this.args[0]) } : null) : { id: 'node', agent_os: 'debian' }; },
@@ -33,10 +43,11 @@ function harness({ agent = false, opened = { opened: true }, identityLoader = lo
     } }) },
   };
   const context = vm.createContext({
-    URL, Request, Response, TextDecoder, Uint8Array, atob,
+    URL, Request, Response, TextEncoder, TextDecoder, Uint8Array, atob,
     loadIdentity: identityLoader, authenticate, changeLogin, loginCookie, trafficUpdate,
+    binaryManifest, installScript,
     console: logger,
-    dbInitialized: true, crypto: { randomUUID: () => 'created-session' },
+    dbInitialized: true, crypto: { subtle: { digest: (...args) => webcrypto.subtle.digest(...args) }, randomUUID: () => 'created-session' },
     issueTerminalTicket: async () => 'test-ticket',
   });
   vm.runInContext(source, context);
@@ -60,6 +71,22 @@ test('认证初始化失败记录安全诊断并保留通用503响应', async ()
   assert.equal(logs[0][1].name, 'Error');
   assert.equal(logs[0][1].message, 'D1 query unavailable');
   assert.doesNotMatch(JSON.stringify(logs), /request-secret-must-not-be-logged/);
+});
+
+test('探针升级清单仅接受节点通信密钥并返回带摘要的固定安装脚本', async () => {
+  const version = 'a'.repeat(40);
+  const manifest = { version, base_url: 'https://downloads.example/agent-' + version,
+    files: Object.fromEntries(['amd64', 'arm64'].map(arch => [arch, { name: 'cfmonitor-linux-' + arch, sha256: 'b'.repeat(64) }])) };
+  const h = harness({ manifest });
+  const denied = await h.request('/agent/upgrade-manifest', { id: 'node', secret: 'wrong' });
+  assert.equal(denied.status, 401);
+  const response = await h.request('/agent/upgrade-manifest', { id: 'node', secret: 'test-password' });
+  assert.equal(response.status, 200);
+  const data = await response.json();
+  assert.equal(data.version, version);
+  assert.equal(data.installer, installScript(manifest));
+  assert.match(data.sha256, /^[a-f0-9]{64}$/);
+  assert.equal(response.headers.get('cache-control'), 'no-store');
 });
 
 test('数据流健康时浏览器恢复不受控制连接短暂中断影响', async () => {

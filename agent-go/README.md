@@ -4,7 +4,9 @@
 
 ## 配置和运行
 
-配置默认位于 /etc/cfmonitor/config.json，权限 0600。后台首次安装提供 worker_url、node_id、secret、token；重新执行安装会合并保留 shell、网卡规则和内存预算。兼容旧 /etc/cfmon-term/config.json 和 CFMON_* 环境变量。服务无交互，不等待回车。
+探针程序、安装器、管理菜单、配置、日志和版本备份集中在 /opt/cfmonitor；配置权限为 0600。后台首次安装提供 worker_url、node_id、secret、token；重新执行安装会合并保留 shell、网卡规则和内存预算。升级旧安装时会迁移 /etc/cfmonitor/config.json 或 /etc/cfmon-term/config.json。/usr/local/bin/cfmonitor 与 /usr/local/bin/starmt 是指向集中目录的命令入口。
+
+在 VPS 终端运行 `starmt` 可打开升级、卸载和最近日志菜单。升级使用现有节点通信密钥向 Worker 取固定版本安装脚本，校验脚本 SHA256 后执行原安装器的双握手与失败回滚。systemd 使用独立 transient unit；OpenRC 使用独立后台进程，因此停止网页终端服务不会连带停止升级任务。卸载需输入 `yes` 确认，会移除探针目录、私有配置、本地备份、服务定义和命令入口，保留云端历史流量及系统包。
 
 - probe / terminal：独立常驻进程，各自监督、退避和内存软目标（默认 64 / 128 MiB）。
 - health：检查相应进程、版本、最近实际后端响应；不是只检查 PID。
@@ -16,11 +18,11 @@ report_interval 为本地初始值，在线时兼容 Worker 返回 INTERVAL/CT/C
 
 ## 安装与失败恢复
 
-后台命令只允许 HTTPS，下载脚本并核对脚本摘要后执行。脚本固定版本、架构和二进制摘要，完成程序/PTY自检和配置校验后备份本次变化文件，再切换两服务。未确认实际 /update 与终端控制响应会回滚。备份最多三份，配置和已有 D1 流量不重置；强制中断留下的事务在下一次执行时先恢复。
+后台命令只允许 HTTPS，下载脚本并核对脚本摘要后执行。节点配置经 gzip 压缩后嵌入命令，减少复制长度；脚本固定版本、架构和二进制摘要，完成程序/PTY自检和配置校验后备份本次变化文件，再切换两服务。未确认实际 /update 与终端控制响应会回滚。备份最多三份，升级不重置配置和已有 D1 流量；强制中断留下的事务在下一次执行时先恢复。
 
 OpenRC 使用 supervise-daemon、限频重启和可用的 cgroup v2。未开放控制器时明确显示硬上限不能验收，不改宿主机控制器。Go 软目标与整个 Shell 的硬上限不同，达到硬上限可能结束终端会话。
 
-日志在 /var/log/cfmonitor/install.log（本次步骤和失败原因，不含凭据）。服务正常时不写采样正文，短状态写入 /run；系统日志按现有 journal/syslog 策略管理。旧 Python 目录保留在已经安装的 VPS 上供旧服务回滚，脚本不安装或卸载系统 Python。
+日志在 /opt/cfmonitor/install.log 和 /opt/cfmonitor/upgrade.log（步骤和失败原因，不含凭据）。服务正常时不写采样正文，短状态写入 /run；系统日志按现有 journal/syslog 策略管理。旧 Python 目录保留在已经安装的 VPS 上供旧服务回滚，脚本不安装或卸载系统 Python。
 
 升级会结束原 PTY，不承诺零中断、命令恢复或网络断线时输出的端到端恰好一次投递。浏览器回放仍由原 Worker Room 提供；VPS 不持久保存终端正文。
 
