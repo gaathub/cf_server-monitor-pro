@@ -173,7 +173,14 @@ async function handleRequest(request, env, ctx, updateAttempt = 0) {
     // 数据库为认证配置的权威来源，环境变量仅用于首次迁移；失败关闭，绝不回退为空密钥。
     let identity;
     try { identity = await loadIdentity(env); }
-    catch { return new Response('认证配置暂不可读取，请检查数据库绑定与服务日志', { status: 503 }); }
+    catch (error) {
+      // 仅记录异常类型和消息，避免把环境变量、请求内容或认证值写入日志。
+      console.error('认证配置初始化失败', {
+        name: typeof error?.name === 'string' ? error.name : 'UnknownError',
+        message: typeof error?.message === 'string' ? error.message : '无可用错误信息',
+      });
+      return new Response('认证配置暂不可读取，请检查数据库绑定与服务日志', { status: 503 });
+    }
     env = { ...env, API_SECRET: identity.secret };
     const authUsername = identity.admin?.username || 'admin';
     let authResult;

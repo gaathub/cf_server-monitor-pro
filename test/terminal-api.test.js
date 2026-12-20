@@ -11,7 +11,7 @@ const source = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8')
   .replace('export { PresenceHub, AgentHub, TerminalRoom };', '')
   .replace('export default ', 'globalThis.worker = ');
 
-function harness({ agent = false, opened = { opened: true } } = {}) {
+function harness({ agent = false, opened = { opened: true }, identityLoader = loadIdentity, logger = console } = {}) {
   const calls = [];
   const identityRows = new Map();
   const state = { meta: { node: 'node', cols: 80, rows: 24, agentInstance: 'boot-id' }, agent };
@@ -33,17 +33,34 @@ function harness({ agent = false, opened = { opened: true } } = {}) {
     } }) },
   };
   const context = vm.createContext({
-    console, URL, Request, Response, TextDecoder, Uint8Array, atob,
-    loadIdentity, authenticate, changeLogin, loginCookie, trafficUpdate,
+    URL, Request, Response, TextDecoder, Uint8Array, atob,
+    loadIdentity: identityLoader, authenticate, changeLogin, loginCookie, trafficUpdate,
+    console: logger,
     dbInitialized: true, crypto: { randomUUID: () => 'created-session' },
     issueTerminalTicket: async () => 'test-ticket',
   });
   vm.runInContext(source, context);
-  const request = (path, body) => context.worker.fetch(new Request('https://test/api/term/' + path, {
+  const request = (path, body) => context.worker.fetch(new Request(path.startsWith('/') ? 'https://test' + path : 'https://test/api/term/' + path, {
     method: 'POST', headers: { Authorization: 'Basic ' + btoa('admin:test-password') }, body: JSON.stringify(body),
   }), env, {});
   return { calls, request };
 }
+
+test('认证初始化失败记录安全诊断并保留通用503响应', async () => {
+  const logs = [];
+  const h = harness({
+    identityLoader: async () => { throw new Error('D1 query unavailable'); },
+    logger: { error: (...args) => logs.push(args) },
+  });
+  const response = await h.request('/update', { secret: 'request-secret-must-not-be-logged' });
+  assert.equal(response.status, 503);
+  assert.equal(await response.text(), '认证配置暂不可读取，请检查数据库绑定与服务日志');
+  assert.equal(logs.length, 1);
+  assert.equal(logs[0][0], '认证配置初始化失败');
+  assert.equal(logs[0][1].name, 'Error');
+  assert.equal(logs[0][1].message, 'D1 query unavailable');
+  assert.doesNotMatch(JSON.stringify(logs), /request-secret-must-not-be-logged/);
+});
 
 test('数据流健康时浏览器恢复不受控制连接短暂中断影响', async () => {
   const h = harness({ agent: true, opened: { opened: false, error: 'agent_offline' } });
