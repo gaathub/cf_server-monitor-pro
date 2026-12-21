@@ -97,6 +97,19 @@ jobs:
             docker rm -f "$container" >/dev/null
             trap - EXIT
           done
+      - name: 无 systemd 业务容器安装、容器指标与故障恢复
+        timeout-minutes: 20
+        run: |
+          set -eu
+          arch=${{ matrix.arch }}
+          for base in debian:bookworm-slim ubuntu:24.04 alpine:3.22; do
+            docker build --build-arg IMAGE="$base" -f agent-go/test-platforms/container.Dockerfile -t cfmonitor-container-test .
+            container=$(docker run -d --memory=384m --cpus=0.5 --pids-limit=192 -v "$PWD/artifacts:/work:ro" -v "$PWD/agent-go/install.sh:/test/install.sh:ro" cfmonitor-container-test)
+            trap 'docker rm -f "$container" >/dev/null 2>&1 || true' EXIT
+            docker exec -e GITHUB_ACTIONS=true -e CFMON_INSTALL_INTEGRATION=1 -e CFMON_INSTALL_CONTAINER=1 -e CFMON_INSTALL_BINARY=/work/cfmonitor-linux-$arch -e CFMON_INSTALL_TEMPLATE=/test/install.sh "$container" /work/agent-test-$arch -test.run=TestInstallerLifecycle -test.v -test.timeout=480s
+            docker rm -f "$container" >/dev/null
+            trap - EXIT
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: binary-${{ matrix.arch }}

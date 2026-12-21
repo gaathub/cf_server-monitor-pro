@@ -76,9 +76,6 @@ main{position:relative;flex:1;min-height:0;overflow:hidden;padding:14px 16px 0}
 .output-box textarea{display:block;resize:none;width:100%;height:48dvh;max-height:max(96px,calc(var(--visible-height,100dvh) - 260px));padding:14px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--text);font:13px/1.7 Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;overflow:auto;user-select:text;-webkit-user-select:text}
 .output-box label{display:block;font-size:12px;color:var(--muted);margin:0 0 8px}
 #output-status{min-height:20px;margin-top:12px}
-.output-link{display:flex;align-items:center;gap:10px;margin-top:8px}
-.output-link button{flex:1;min-width:0;text-align:left;overflow-wrap:anywhere;white-space:normal;min-height:44px;color:var(--accent)}
-.output-link a{flex:none;min-height:44px;display:flex;align-items:center;color:var(--accent)}
 .modal{top:var(--visible-top,0px);bottom:auto;height:var(--visible-height,100dvh)}
 .modal .box{max-height:calc(var(--visible-height,100dvh) - 24px)}
 .keyboard-open header{padding:6px 10px;gap:4px}
@@ -204,7 +201,6 @@ main{padding:8px 6px 0}
     <label for="output-text">终端缓冲区（最多保留 5000 行）</label>
     <textarea id="output-text" readonly spellcheck="false" wrap="soft"></textarea>
     <div class="actions"><button id="btn-output-refresh" type="button">刷新输出</button><button id="btn-output-selection" type="button">复制选区</button><button id="btn-output-all" class="copy-primary" type="button">复制全部</button></div>
-    <div id="output-links" aria-label="识别到的链接，点击复制"></div>
     <p id="output-status" role="status">长按文字选择需要的部分，再点“复制选区”。</p>
   </div>
 </div>

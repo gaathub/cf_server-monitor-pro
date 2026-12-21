@@ -54,6 +54,7 @@ type collector struct {
 	lastPing, lastIP time.Time
 	dynamic          map[string]string
 	http             *http.Client
+	container        *containerStats
 }
 
 func newCollector(c Config) (*collector, error) {
@@ -69,7 +70,8 @@ func newCollector(c Config) (*collector, error) {
 	cores, _ := cpu.Counts(true)
 	bootID, _ := os.ReadFile("/proc/sys/kernel/random/boot_id")
 	s := map[string]string{
-		"os": strings.TrimSpace(h.Platform + " " + h.PlatformVersion), "arch": h.KernelArch,
+		"agent_os": "linux",
+		"os":       strings.TrimSpace(h.Platform + " " + h.PlatformVersion), "arch": h.KernelArch,
 		"boot_time": time.Unix(int64(h.BootTime), 0).Format("2006-01-02 15:04:05"),
 		"boot_id":   strings.TrimSpace(string(bootID)), "cpu_info": fmt.Sprintf("%s (%d Cores)", cpuInfo, cores),
 		"virt": strings.ToUpper(h.VirtualizationSystem),
@@ -78,7 +80,14 @@ func newCollector(c Config) (*collector, error) {
 	if err != nil || len(stats) == 0 {
 		return nil, fmt.Errorf("无法读取 CPU 计数")
 	}
-	return &collector{c: c, static: s, prev: stats[0], sampled: time.Now(), dynamic: map[string]string{"ip_v4": "0", "ip_v6": "0", "ping_ct": "0", "ping_cu": "0", "ping_cm": "0", "ping_bd": "0"}, http: newHTTPClient()}, nil
+	p := &collector{c: c, static: s, prev: stats[0], sampled: time.Now(), dynamic: map[string]string{"ip_v4": "0", "ip_v6": "0", "ping_ct": "0", "ping_cu": "0", "ping_cm": "0", "ping_bd": "0"}, http: newHTTPClient()}
+	if c.MetricsScope == "container" || (c.MetricsScope == "" && inContainer()) {
+		p.container, err = newContainerStats()
+		if err != nil {
+			return nil, err
+		}
+	}
+	return p, nil
 }
 func (p *collector) selected(name string) bool {
 	match := len(p.c.IncludeInterfaces) == 0
@@ -202,6 +211,15 @@ func (p *collector) sample() (map[string]string, error) {
 			}
 		}
 		m[kind+"_conn"] = strconv.Itoa(count)
+	}
+	if p.container != nil {
+		metrics, err := p.container.sample()
+		if err != nil {
+			return nil, err
+		}
+		for key, value := range metrics {
+			m[key] = value
+		}
 	}
 	return m, nil
 }

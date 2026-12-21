@@ -598,27 +598,26 @@ async function handleRequest(request, env, ctx, updateAttempt = 0) {
 
     // 安全获取命令 (使用字符串拼接拆分敏感词，防 CF UI 编辑器直接拦截)
     const getCmds = async (s) => {
-        let cmd = ''; let unCmd = '';
-        const osType = s.agent_os === 'alpine' ? 'alpine' : (s.agent_os === 'windows' ? 'windows' : 'debian');
+        const osType = s.agent_os || 'auto';
+        const windowsCmd = `i`+'rm' + ` "${host}/install.ps1?id=${s.id}&secret=${env.API_SECRET}" | ` + `i`+'ex';
+        const windowsUnCmd = `Stop-ScheduledTask -TaskName CFProbeAgent -EA 0; Unregister-ScheduledTask -TaskName CFProbeAgent -Confirm:$false -EA 0; `+`R`+`emove-Item -Path C:\\ProgramData\\CFProbe -Recurse -Force -EA 0; Write-Host Uninstall_Success`;
         // API_SECRET 仍是探针通信密钥；缺失时不要让后台渲染直接抛异常（会显示 1101）。
         if (!env.API_SECRET) {
-            return { cmd: '未配置 API_SECRET：请先在 Worker 的变量/机密中设置，再复制安装命令', unCmd: '', osType };
+            const message = '未配置 API_SECRET：请先在 Worker 的变量/机密中设置，再复制安装命令';
+            return { cmd: message, linuxCmd: message, windowsCmd: message, unCmd: '', linuxUnCmd: '', windowsUnCmd: '', osType };
         }
-        if (osType === 'windows') {
-            cmd = `i`+'rm' + ` "${host}/install.ps1?id=${s.id}&secret=${env.API_SECRET}" | ` + `i`+'ex';
-            unCmd = `Stop-ScheduledTask -TaskName CFProbeAgent -EA 0; Unregister-ScheduledTask -TaskName CFProbeAgent -Confirm:$false -EA 0; `+`R`+`emove-Item -Path C:\\ProgramData\\CFProbe -Recurse -Force -EA 0; Write-Host Uninstall_Success`;
-        } else {
-            const termToken = await deriveAgentToken(env, s.id, s.term_epoch || 0);
-            let manifest;
-            try { manifest = binaryManifest(env); } catch { return { cmd: '固定版本清单无效，请核对服务端下载配置', unCmd: '', osType }; }
-            cmd = await installCommand(host, manifest, {
+        const termToken = await deriveAgentToken(env, s.id, s.term_epoch || 0);
+        let manifest;
+        let linuxCmd;
+        try { manifest = binaryManifest(env); } catch { linuxCmd = '固定版本清单无效，请核对服务端下载配置'; }
+        if (!linuxCmd) linuxCmd = await installCommand(host, manifest, {
               worker_url: host, node_id: s.id, secret: env.API_SECRET, token: termToken,
               report_interval: Number(sys.report_interval) || 5,
               ping_ct: sys.ping_node_ct, ping_cu: sys.ping_node_cu, ping_cm: sys.ping_node_cm,
-            });
-            unCmd = await installCommand(host, manifest, {}, 'uninstall');
-        }
-        return { cmd, unCmd, osType };
+        });
+        const linuxUnCmd = await installCommand(host, manifest, {}, 'uninstall');
+        return { cmd: osType === 'windows' ? windowsCmd : linuxCmd, unCmd: osType === 'windows' ? windowsUnCmd : linuxUnCmd,
+          linuxCmd, windowsCmd, linuxUnCmd, windowsUnCmd, osType };
     };
 
     const sendTelegram = async (msg) => {
@@ -896,11 +895,11 @@ async function handleRequest(request, env, ctx, updateAttempt = 0) {
                 await tgSend(chatId, mainMenuText, mainMenuKb);
             }
             else if (cmd === '/add') {
-                if (cmdParts.length < 3) {
-                    await tgSend(chatId, '❌ <b>格式错误</b>\n正确用法: <code>/add &lt;名称&gt; &lt;系统&gt;</code>\n系统可选: debian / alpine / windows\n\n例: <code>/add 香港VPS debian</code>');
+                if (cmdParts.length < 2) {
+                    await tgSend(chatId, '❌ <b>格式错误</b>\n正确用法: <code>/add &lt;名称&gt;</code>\n安装后自动识别系统，无需指定环境。\n\n例: <code>/add 香港VPS</code>');
                 } else {
                     const name = cmdParts[1];
-                    const agentOs = cmdParts[2].toLowerCase();
+                    const agentOs = 'auto';
                     const id = crypto.randomUUID();
                     await env.DB.prepare(`
                       INSERT INTO servers 
@@ -1054,7 +1053,7 @@ async function handleRequest(request, env, ctx, updateAttempt = 0) {
             INSERT INTO servers 
             (id, name, cpu, ram, disk, load_avg, uptime, last_updated, ram_total, net_rx, net_tx, net_in_speed, net_out_speed, os, cpu_info, arch, boot_time, ram_used, swap_total, swap_used, disk_total, disk_used, processes, tcp_conn, udp_conn, country, ip_v4, ip_v6, server_group, price, expire_date, bandwidth, traffic_limit, ping_ct, ping_cu, ping_cm, ping_bd, monthly_rx, monthly_tx, last_rx, last_tx, reset_month, agent_os, history, is_hidden, reset_day) 
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-          `).bind(id, name, '0', '0', '0', '0', '0', 0, '0', '0', '0', '0', '0', '', '', '', '', '0', '0', '0', '0', '0', '0', '0', '0', '', '0', '0', '默认分组', '免费', '', '', '', '0', '0', '0', '0', '0', '0', '0', '0', '', data.agent_os || 'debian', '{}', 'false', '1').run();
+          `).bind(id, name, '0', '0', '0', '0', '0', 0, '0', '0', '0', '0', '0', '', '', '', '', '0', '0', '0', '0', '0', '0', '0', '0', '', '0', '0', '默认分组', '免费', '', '', '', '0', '0', '0', '0', '0', '0', '0', '0', '', 'auto', '{}', 'false', '1').run();
           return new Response(JSON.stringify({ success: true }), { headers: { 'Content-Type': 'application/json' } });
         } 
         else if (data.action === 'delete') {
@@ -1063,8 +1062,8 @@ async function handleRequest(request, env, ctx, updateAttempt = 0) {
         } 
         else if (data.action === 'edit') {
           await env.DB.prepare(`
-            UPDATE servers SET name = ?, server_group = ?, price = ?, expire_date = ?, bandwidth = ?, traffic_limit = ?, agent_os = ?, is_hidden = ?, reset_day = ? WHERE id = ?
-          `).bind(data.name || 'Unnamed', data.server_group || '默认分组', data.price || '', data.expire_date || '', data.bandwidth || '', data.traffic_limit || '', data.agent_os || 'debian', data.is_hidden || 'false', data.reset_day || '1', data.id).run();
+            UPDATE servers SET name = ?, server_group = ?, price = ?, expire_date = ?, bandwidth = ?, traffic_limit = ?, is_hidden = ?, reset_day = ? WHERE id = ?
+          `).bind(data.name || 'Unnamed', data.server_group || '默认分组', data.price || '', data.expire_date || '', data.bandwidth || '', data.traffic_limit || '', data.is_hidden || 'false', data.reset_day || '1', data.id).run();
           return new Response(JSON.stringify({ success: true }), { headers: { 'Content-Type': 'application/json' } });
         }
         else if (data.action === 'pull_github') {
@@ -1099,25 +1098,28 @@ async function handleRequest(request, env, ctx, updateAttempt = 0) {
           const hiddenBadge = s.is_hidden === 'true' ? '<span style="background:#64748b; color:white; padding:2px 6px; border-radius:4px; font-size:12px; margin-left:5px;">已隐藏</span>' : '';
           
           const cmds = await getCmds(s);
-          const cmd = cmds.cmd; const unCmd = cmds.unCmd; const osType = cmds.osType;
+          const osType = cmds.osType;
+          const osLabel = ({ auto: '待探针识别', windows: 'Windows', container: '容器', alpine: 'Alpine Linux', debian: 'Linux', linux: 'Linux' })[osType] || '待探针识别';
           
           trs += `
             <tr>
               <td data-label="节点">${s.name} ${hiddenBadge}</td>
               <td data-label="分组">${s.server_group || '默认分组'}</td>
-              <td data-label="系统"><span style="background:#e2e8f0; color:#475569; padding:2px 6px; border-radius:4px; font-size:12px;">${osType}</span></td>
+              <td data-label="系统"><span style="background:#e2e8f0; color:#475569; padding:2px 6px; border-radius:4px; font-size:12px;">${osLabel}</span></td>
               <td data-label="状态">${status}</td>
               <td>
                 <div style="display:flex; flex-direction:column; gap:6px;">
                   <div class="install-actions">
-                    <input aria-label="${escapeHtml(s.name)}的安装命令" type="text" readonly value='${escapeHtml(cmd)}' style="width:200px; padding:6px; border:1px solid #ccc; border-radius:4px;" id="cmd-${s.id}">
-                    <button onclick="copyCmd('${s.id}')" class="btn btn-green" style="white-space:nowrap;">复制安装</button>
-                    <input type="hidden" id="uncmd-${s.id}" value='${escapeHtml(unCmd)}'>
-                    <button onclick="copyUnCmd('${s.id}')" class="btn btn-gray" style="white-space:nowrap;">复制卸载</button>
+                    <input type="hidden" id="cmd-${s.id}" value='${escapeHtml(cmds.linuxCmd)}'>
+                    <input type="hidden" id="win-cmd-${s.id}" value='${escapeHtml(cmds.windowsCmd)}'>
+                    <input type="hidden" id="uncmd-${s.id}" value='${escapeHtml(cmds.linuxUnCmd)}'>
+                    <input type="hidden" id="win-uncmd-${s.id}" value='${escapeHtml(cmds.windowsUnCmd)}'>
+                    <button onclick="openInstallModal('${s.id}', false)" class="btn btn-green" style="white-space:nowrap;">安装探针</button>
+                    <button onclick="openInstallModal('${s.id}', true)" class="btn btn-gray" style="white-space:nowrap;">卸载探针</button>
                   </div>
                   <div class="node-actions">
                     <button onclick="openTerminal('${s.id}')" class="btn btn-blue" style="white-space:nowrap;" ${String(sys.terminal_enabled) === 'true' && s.agent_os !== 'windows' ? '' : 'disabled title="请先在系统设置开启网页终端，Windows 节点不支持"'}>终端</button>
-                    <button onclick="openEditModal('${s.id}', '${s.name}', '${s.server_group||''}', '${s.price||''}', '${s.expire_date||''}', '${s.bandwidth||''}', '${s.traffic_limit||''}', '${osType}', '${s.is_hidden||'false'}', '${s.reset_day||'1'}')" class="btn btn-blue" style="white-space:nowrap;">编辑信息</button>
+                    <button onclick="openEditModal('${s.id}', '${s.name}', '${s.server_group||''}', '${s.price||''}', '${s.expire_date||''}', '${s.bandwidth||''}', '${s.traffic_limit||''}', '${s.is_hidden||'false'}', '${s.reset_day||'1'}')" class="btn btn-blue" style="white-space:nowrap;">编辑信息</button>
                     <button onclick="deleteServer('${s.id}')" class="btn btn-red" style="white-space:nowrap;">删除节点</button>
                   </div>
                 </div>
@@ -1162,11 +1164,7 @@ async function handleRequest(request, env, ctx, updateAttempt = 0) {
           <label class="admin-search" for="admin-search">查找已配置节点<input id="admin-search" type="search" placeholder="搜索节点名称、分组或系统"></label><p id="admin-search-status" class="results-meta" role="status"></p>
           <div class="node-create">
             <label for="newName">节点名称<input type="text" id="newName" placeholder="例如：香港边缘节点"></label>
-            <label for="newOs">运行环境<select id="newOs">
-              <option value="debian">Linux (Systemd)</option>
-              <option value="alpine">Alpine (OpenRC)</option>
-              <option value="windows">Windows (PowerShell)</option>
-            </select></label>
+            <p class="section-caption">安装时自动识别 Linux、Windows 或容器，无需预选系统。</p>
             <button id="btn-add-server" onclick="addServer()" class="btn btn-blue" style="padding: 9px 15px;">+ 添加新服务器</button>
 
           </div>
@@ -1327,6 +1325,20 @@ async function handleRequest(request, env, ctx, updateAttempt = 0) {
           <div class="settings-save"><p>修改后统一保存生效</p><button id="btn-save-settings" onclick="saveSettings()" class="btn btn-blue">保存全局设置</button></div>
         </details>
 
+        <div id="installModal" class="modal">
+          <div class="modal-content agent-command">
+            <h3 id="install-title">安装探针</h3>
+            <p class="section-caption">在目标机器对应的终端中运行。系统环境由探针识别并上报，不绑定节点类型。</p>
+            <label for="install-linux">Linux / 容器终端</label>
+            <textarea id="install-linux" readonly rows="4" spellcheck="false"></textarea>
+            <button class="btn btn-green" onclick="copyInstallCommand('install-linux')">复制 Linux / 容器命令</button>
+            <label for="install-windows">Windows 管理员 PowerShell</label>
+            <textarea id="install-windows" readonly rows="3" spellcheck="false"></textarea>
+            <button class="btn btn-blue" onclick="copyInstallCommand('install-windows')">复制 Windows 命令</button>
+            <p id="install-feedback" class="inline-feedback" role="status" hidden></p>
+            <div class="actions"><button class="btn btn-gray" data-modal-close onclick="closeInstallModal()">关闭</button></div>
+          </div>
+        </div>
         <div id="editModal" class="modal">
           <div class="modal-content">
             <h3 style="margin-top:0;">编辑服务器信息</h3><p id="edit-feedback" class="inline-feedback" role="status" hidden></p>
@@ -1335,11 +1347,6 @@ async function handleRequest(request, env, ctx, updateAttempt = 0) {
             <label for="editHidden">前台可见性</label> <select id="editHidden" style="background:var(--ui-surface);">
               <option value="false">显示 (默认)</option>
               <option value="true">隐藏 (不在前台大盘展示)</option>
-            </select>
-            <label for="editOs">服务器系统环境</label> <select id="editOs" style="background:var(--ui-surface);">
-              <option value="debian">Linux (Debian/Ubuntu/CentOS/Systemd)</option>
-              <option value="alpine">Alpine Linux (OpenRC/Ash)</option>
-              <option value="windows">Windows (PowerShell)</option>
             </select>
             <label for="editGroup">分组名称</label> <input type="text" id="editGroup" placeholder="如：美国 VPS">
             <label for="editPrice">价格 (支持外币识别如: 10USD/月, 5EUR/年)</label> <input type="text" id="editPrice" placeholder="如：10USD/Year 或 免费">
@@ -1473,27 +1480,32 @@ async function handleRequest(request, env, ctx, updateAttempt = 0) {
             const field = document.getElementById('newName');
             const name = field.value.trim();
             if (!name) { field.setCustomValidity('请输入节点名称'); field.reportValidity(); return; }
-            const agentOs = document.getElementById('newOs').value;
-            if (await adminRequest({ action: 'add', name, agent_os: agentOs }, document.getElementById('btn-add-server'))) location.reload();
+            if (await adminRequest({ action: 'add', name }, document.getElementById('btn-add-server'))) location.reload();
           }
           async function deleteServer(id) {
             if (!confirm('确定要删除这个节点吗？')) return;
             if (await adminRequest({ action: 'delete', id })) location.reload();
           }
-          function copyCmd(id) {
-            const input = document.getElementById('cmd-' + id);
-            input.select(); document.execCommand('copy');
-            alert('✅ 安装命令已复制！去对应操作系统的 VPS 上执行即可。');
+          function openInstallModal(id, uninstall) {
+            const prefix = uninstall ? 'uncmd-' : 'cmd-';
+            document.getElementById('install-title').textContent = uninstall ? '卸载探针' : '安装探针';
+            document.getElementById('install-linux').value = document.getElementById(prefix + id).value;
+            document.getElementById('install-windows').value = document.getElementById('win-' + prefix + id).value;
+            document.getElementById('install-feedback').hidden = true;
+            document.getElementById('installModal').style.display = 'block';
           }
-          function copyUnCmd(id) {
-            const val = document.getElementById('uncmd-' + id).value;
-            const temp = document.createElement('textarea');
-            temp.value = val;
-            document.body.appendChild(temp);
-            temp.select();
-            document.execCommand('copy');
-            document.body.removeChild(temp);
-            alert('✅ 卸载命令已复制！去对应 VPS 执行即可完全清理探针残留。');
+          function closeInstallModal() { document.getElementById('installModal').style.display = 'none'; }
+          async function copyInstallCommand(fieldId) {
+            const field = document.getElementById(fieldId);
+            const feedback = document.getElementById('install-feedback');
+            let copied = false;
+            try {
+              if (navigator.clipboard && navigator.clipboard.writeText) { await navigator.clipboard.writeText(field.value); copied = true; }
+            } catch (e) {}
+            if (!copied) { field.focus(); field.select(); try { copied = document.execCommand('copy'); } catch (e) {} }
+            feedback.hidden = false;
+            feedback.classList.toggle('is-success', copied);
+            feedback.textContent = copied ? '命令已复制，请到目标机器终端粘贴运行。' : '浏览器未允许自动复制，已选中命令，请手动复制。';
           }
           function openTerminal(id) {
             const url = '${sys.admin_path}/terminal?node=' + encodeURIComponent(id);
@@ -1501,11 +1513,10 @@ async function handleRequest(request, env, ctx, updateAttempt = 0) {
             const win = window.open(url, '_blank');
             if (!win) location.href = url;
           }
-          function openEditModal(id, name, group, price, expire, bw, traffic, osType, isHidden, resetDay) {
+          function openEditModal(id, name, group, price, expire, bw, traffic, isHidden, resetDay) {
             document.getElementById('editId').value = id;
             document.getElementById('editName').value = name || '';
             document.getElementById('editHidden').value = isHidden === 'true' ? 'true' : 'false';
-            document.getElementById('editOs').value = osType || 'debian';
             document.getElementById('editGroup').value = group || '默认分组';
             document.getElementById('editPrice').value = price || '免费';
             document.getElementById('editExpire').value = expire || '';
@@ -1520,7 +1531,6 @@ async function handleRequest(request, env, ctx, updateAttempt = 0) {
               action: 'edit', 
               id: document.getElementById('editId').value,
               name: document.getElementById('editName').value,
-              agent_os: document.getElementById('editOs').value,
               server_group: document.getElementById('editGroup').value, price: document.getElementById('editPrice').value,
               expire_date: document.getElementById('editExpire').value, bandwidth: document.getElementById('editBandwidth').value,
               traffic_limit: document.getElementById('editTraffic').value,
@@ -1772,6 +1782,7 @@ while ($true) {
         id = $SERVER_ID
         secret = $SECRET
         metrics = @{
+            agent_os = "windows"
             cpu = "$CPU"
             ram = "$RAM_PCT"
             ram_total = "$RAM_TOTAL"
@@ -1956,6 +1967,13 @@ Invoke-Expression $script
         }
 
         const historyStr = JSON.stringify(history);
+        // 已认证上报决定实际环境；未识别的旧探针保留原类型，编辑资料不会覆盖它。
+        const reportedOs = String(metrics.os || '');
+        const detectedOs = metrics.metrics_scope === 'container' || metrics.agent_os === 'container' ? 'container'
+          : metrics.agent_os === 'windows' || /windows/i.test(reportedOs) ? 'windows'
+          : /alpine/i.test(reportedOs) ? 'alpine'
+          : ['linux', 'debian', 'alpine'].includes(metrics.agent_os) || /linux|debian|ubuntu|centos|rocky|fedora|almalinux/i.test(reportedOs) ? 'linux'
+          : serverExists.agent_os || 'auto';
 
         const saved = await env.DB.prepare(`
           UPDATE servers 
@@ -1965,7 +1983,7 @@ Invoke-Expression $script
               swap_used = ?, disk_total = ?, disk_used = ?, processes = ?, tcp_conn = ?, udp_conn = ?, 
               country = ?, ip_v4 = ?, ip_v6 = ?, ping_ct = ?, ping_cu = ?, ping_cm = ?, ping_bd = ?,
               monthly_rx = ?, monthly_tx = ?, last_rx = ?, last_tx = ?, reset_month = ?, history = ?, virt = ?,
-              traffic_state = ?, traffic_revision = COALESCE(traffic_revision, 0) + 1
+              traffic_state = ?, agent_os = ?, traffic_revision = COALESCE(traffic_revision, 0) + 1
           WHERE id = ? AND COALESCE(traffic_revision, 0) = ?
         `).bind(
           metrics.cpu, metrics.ram, metrics.disk, metrics.load, metrics.uptime, Date.now(),
@@ -1978,7 +1996,7 @@ Invoke-Expression $script
           metrics.ip_v4 || '0', metrics.ip_v6 || '0', 
           metrics.ping_ct || '0', metrics.ping_cu || '0', metrics.ping_cm || '0', metrics.ping_bd || '0', 
           String(traffic.monthlyRx), String(traffic.monthlyTx), String(traffic.lastRx), String(traffic.lastTx), traffic.resetMonth, historyStr, metrics.virt || '',
-          traffic.state, id, Number(serverExists.traffic_revision) || 0
+          traffic.state, detectedOs, id, Number(serverExists.traffic_revision) || 0
         ).run();
 
         // D1 单条条件更新是原子的；冲突后重读，不能覆盖另一个请求已经累加的流量。

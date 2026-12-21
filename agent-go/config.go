@@ -29,6 +29,7 @@ type Config struct {
 	TerminalHardMiB   int      `json:"terminal_hard_mib,omitempty"`
 	MemoryMiB         int      `json:"memory_mib,omitempty"`
 	StatusDir         string   `json:"status_dir,omitempty"`
+	MetricsScope      string   `json:"metrics_scope,omitempty"`
 }
 
 func loadConfig(path, role string) (Config, error) {
@@ -58,6 +59,9 @@ func loadConfig(path, role string) (Config, error) {
 }
 
 func (c *Config) validate(role string) error {
+	if c.MetricsScope != "" && c.MetricsScope != "host" && c.MetricsScope != "container" {
+		return errors.New("指标范围必须是 host 或 container")
+	}
 	u, err := url.Parse(c.WorkerURL)
 	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
 		return errors.New("worker_url 必须是不含凭据、参数和路径的站点根地址")

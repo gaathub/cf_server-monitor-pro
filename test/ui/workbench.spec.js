@@ -131,7 +131,7 @@ test('后台真实新增和编辑、保存失败保留输入、设置保存', as
     await page.locator('#btn-add-server').click();
     const row = page.locator('.node-table tr').filter({ hasText: 'UI回归测试节点' });
     await expect(row).toHaveCount(1);
-    createdId = (await row.locator('input[readonly]').getAttribute('id')).slice(4);
+    createdId = (await row.locator('input[id^="cmd-"]').getAttribute('id')).slice(4);
     await row.getByRole('button', { name: '编辑信息' }).click();
     await page.locator('#editName').fill('UI回归测试已编辑');
     await page.route('**/admin/api', route => route.fulfill({ status: 503, json: { error: '测试：服务暂时不可用' } }));

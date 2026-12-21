@@ -6,7 +6,7 @@ const subscription = 'https://sub.example/api/' + 'long'.repeat(55) + '?token=Ab
 for (const width of [1440, 768, 390]) {
   test.describe('新终端适配 ' + width, () => {
     test.use({ viewport: { width, height: 940 }, hasTouch: width === 390 });
-    test('软换行保留URL原文，点击复制和选区复制互不影响，不自动访问', async ({ page }) => {
+    test('复制面板只展示输出，软换行保留URL原文，选区复制不自动访问', async ({ page }) => {
       const errors = [], visits = [];
       page.on('pageerror', e => errors.push(e.message));
       page.on('request', r => { if (r.url().startsWith('https://sub.example')) visits.push(r.url()); });
@@ -20,10 +20,8 @@ for (const width of [1440, 768, 390]) {
       await expect(page.locator('#meta')).toContainText('已连接');
       await page.getByRole('button', { name: '复制输出', exact: true }).click();
       await expect(page.locator('#output-text')).toHaveValue(new RegExp('token=AbC%2F%3D&case=UPPER#fragment'));
-      const copy = page.locator('#output-links button');
-      await expect(copy).toHaveText(subscription);
-      await copy.click();
-      expect(await page.evaluate(() => window.copied.at(-1))).toBe(subscription);
+      await expect(page.locator('#output-links')).toHaveCount(0);
+      await expect(page.locator('#output-modal a')).toHaveCount(0);
       await page.locator('#output-text').evaluate(el => { const start=el.value.indexOf('token='); el.setSelectionRange(start,start+6); });
       await page.getByRole('button', { name: '复制选区', exact: true }).click();
       expect(await page.evaluate(() => window.copied.at(-1))).toBe('token=');
@@ -31,6 +29,54 @@ for (const width of [1440, 768, 390]) {
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
       await page.screenshot({ path: 'artifacts/ui-verified/links-' + width + '.png' });
       expect(visits).toEqual([]); expect(errors).toEqual([]);
+    });
+    test('更多菜单操作后关闭，点击输入框、终端和键盘移出时关闭', async ({ page }) => {
+      await terminalFixture(page);
+      await page.goto('/admin/terminal?node=hk-edge');
+      await expect(page.locator('#meta')).toContainText('已连接');
+      const more = page.locator('.terminal-more');
+      await more.locator('summary').click();
+      await expect(more).toHaveAttribute('open', '');
+      await page.getByRole('button', { name: '清屏', exact: true }).click();
+      await expect(more).not.toHaveAttribute('open');
+      await more.locator('summary').click();
+      await page.locator('#cmd').click();
+      await expect(more).not.toHaveAttribute('open');
+      await more.locator('summary').click();
+      await page.locator('.xterm-screen').click();
+      await expect(more).not.toHaveAttribute('open');
+      await more.locator('summary').click();
+      await page.locator('#cmd').focus();
+      await expect(more).not.toHaveAttribute('open');
+      await more.locator('summary').click();
+      await page.keyboard.press('Escape');
+      await expect(more).not.toHaveAttribute('open');
+      await page.screenshot({ path: 'artifacts/ui-verified/menu-' + width + '.png' });
+    });
+    if (width !== 390) test('电脑鼠标拖选输出后松开左键自动复制，右键不覆盖剪贴板', async ({ page }) => {
+      await page.addInitScript(() => {
+        window.copied = [];
+        Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: text => { window.copied.push(text); return Promise.resolve(); } } });
+      });
+      await terminalFixture(page);
+      await page.goto('/admin/terminal?node=hk-edge');
+      await expect(page.locator('#meta')).toContainText('已连接');
+      await expect(page.locator('.xterm-rows')).toContainText('uname');
+      const screen = await page.locator('.xterm-screen').boundingBox();
+      const row = await page.locator('.xterm-rows > div').first().boundingBox();
+      const x = screen.x + 2;
+      await page.mouse.move(x, row.y + row.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(x + 110, row.y + row.height / 2, { steps: 12 });
+      expect(await page.evaluate(() => window.copied)).toEqual([]);
+      await page.mouse.up();
+      await expect.poll(() => page.evaluate(() => window.copied.length)).toBe(1);
+      const selection = await page.locator('.xterm-selection').innerHTML();
+      expect(selection).not.toBe('');
+      expect(await page.evaluate(() => window.copied[0])).toMatch(/root@hk-edge/);
+      await page.mouse.click(x, row.y + row.height / 2, { button: 'right' });
+      expect(await page.evaluate(() => window.copied.length)).toBe(1);
+      await page.screenshot({ path: 'artifacts/ui-verified/selection-' + width + '.png' });
     });
     test('键盘可视区缩小并偏移时输出和发送仍在可见窗口内，关闭后恢复', async ({ page }) => {
       await terminalFixture(page);

@@ -48,18 +48,31 @@ func TestInstallerLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		defer cancel()
+	containerMode := os.Getenv("CFMON_INSTALL_CONTAINER") == "1"
+	serviceCommand := func(action, name string) *exec.Cmd {
+		if containerMode {
+			role := "probe"
+			if name == "cfmon-term" {
+				role = "terminal"
+			}
+			return exec.Command(goodPath, "service", "--action", action, "--role", role, "--config", defaultConfig)
+		}
 		if _, err := os.Stat("/etc/alpine-release"); err == nil {
-			exec.CommandContext(ctx, "rc-service", "cfmon-term", "stop").Run()
-			exec.CommandContext(ctx, "rc-service", "cf-probe", "stop").Run()
-		} else {
-			exec.CommandContext(ctx, "systemctl", "stop", "cf-probe", "cfmon-term").Run()
+			return exec.Command("rc-service", name, action)
+		}
+		if action == "status" {
+			return exec.Command("systemctl", "is-active", "--quiet", name)
+		}
+		return exec.Command("systemctl", action, name)
+	}
+	t.Cleanup(func() {
+		for _, name := range []string{"cfmon-term", "cf-probe"} {
+			serviceCommand("stop", name).Run()
 		}
 	})
 	var reports atomic.Int64
 	var badDownload atomic.Bool
+	var reportedMetrics atomic.Value
 	upgradeMarker := "/var/lib/cfmonitor-ci/upgrade-independent"
 	upgradeInstaller := "#!/bin/sh\nsleep 3\ntouch " + upgradeMarker + "\n"
 	upgradeDigest := sha256.Sum256([]byte(upgradeInstaller))
@@ -86,13 +99,15 @@ func TestInstallerLifecycle(t *testing.T) {
 	})
 	mux.HandleFunc("/update", func(w http.ResponseWriter, r *http.Request) {
 		var payload struct {
-			Secret string `json:"secret"`
+			Secret  string            `json:"secret"`
+			Metrics map[string]string `json:"metrics"`
 		}
 		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&payload) != nil || payload.Secret != "ci-only-secret" {
 			w.WriteHeader(401)
 			return
 		}
 		reports.Add(1)
+		reportedMetrics.Store(payload.Metrics)
 		fmt.Fprint(w, "INTERVAL=2|CT=default|CU=default|CM=default")
 	})
 	upgrader := websocket.Upgrader{}
@@ -146,7 +161,12 @@ func TestInstallerLifecycle(t *testing.T) {
 		if !t.Failed() {
 			return
 		}
-		if _, err := os.Stat("/etc/alpine-release"); err == nil {
+		if containerMode {
+			for _, name := range []string{"probe", "terminal"} {
+				body, _ := os.ReadFile("/opt/cfmonitor/" + name + ".log")
+				t.Log(string(body))
+			}
+		} else if _, err := os.Stat("/etc/alpine-release"); err == nil {
 			for _, name := range []string{"cf-probe", "cfmon-term"} {
 				output, _ := exec.Command("rc-service", name, "status").CombinedOutput()
 				t.Log(string(output))
@@ -233,6 +253,15 @@ func TestInstallerLifecycle(t *testing.T) {
 		if reports.Load() == 0 {
 			t.Fatal("没有实际指标上报")
 		}
+		if containerMode {
+			metrics := reportedMetrics.Load().(map[string]string)
+			if metrics["metrics_scope"] != "container" || metrics["ram_total"] != "384" || metrics["cpu_info"] != "容器配额：0.50 核" {
+				t.Fatalf("未按 Docker 384MiB/半核配额采集：%v", metrics)
+			}
+			if !strings.Contains(output, "容器重启自启需") {
+				t.Fatal("安装器未说明重启自启条件")
+			}
+		}
 		checkFile("/opt/cfmonitor/cfmonitor", good)
 		info, _ := os.Stat(defaultConfig)
 		if info == nil || info.Mode().Perm() != 0600 {
@@ -259,14 +288,7 @@ func TestInstallerLifecycle(t *testing.T) {
 		checkFile(defaultConfig, savedConfig)
 	})
 	t.Run("终端停止不影响指标", func(t *testing.T) {
-		var stop, start *exec.Cmd
-		if _, err := os.Stat("/etc/alpine-release"); err == nil {
-			stop = exec.Command("rc-service", "cfmon-term", "stop")
-			start = exec.Command("rc-service", "cfmon-term", "start")
-		} else {
-			stop = exec.Command("systemctl", "stop", "cfmon-term")
-			start = exec.Command("systemctl", "start", "cfmon-term")
-		}
+		stop, start := serviceCommand("stop", "cfmon-term"), serviceCommand("start", "cfmon-term")
 		if output, err := stop.CombinedOutput(); err != nil {
 			t.Fatal(string(output))
 		}
@@ -292,7 +314,9 @@ func TestInstallerLifecycle(t *testing.T) {
 	t.Run("网页终端服务停止后独立升级任务仍继续", func(t *testing.T) {
 		os.Remove(upgradeMarker)
 		var launch *exec.Cmd
-		if _, err := os.Stat("/etc/alpine-release"); err == nil {
+		if containerMode {
+			launch = exec.Command(goodPath, "background", "--task", "upgrade", "--config", defaultConfig)
+		} else if _, err := os.Stat("/etc/alpine-release"); err == nil {
 			launch = exec.Command("start-stop-daemon", "--start", "--background", "--make-pidfile", "--pidfile", "/run/cfmonitor-upgrade-test.pid", "--exec", goodPath, "--", "upgrade", "--config", defaultConfig)
 		} else {
 			launch = exec.Command("systemd-run", "--unit=cfmonitor-upgrade-test", "--collect", "--no-block", goodPath, "upgrade", "--config", defaultConfig)
@@ -301,14 +325,7 @@ func TestInstallerLifecycle(t *testing.T) {
 			t.Fatalf("独立后台任务未启动：%s", output)
 		}
 		time.Sleep(500 * time.Millisecond)
-		var stop, start *exec.Cmd
-		if _, err := os.Stat("/etc/alpine-release"); err == nil {
-			stop = exec.Command("rc-service", "cfmon-term", "stop")
-			start = exec.Command("rc-service", "cfmon-term", "start")
-		} else {
-			stop = exec.Command("systemctl", "stop", "cfmon-term")
-			start = exec.Command("systemctl", "start", "cfmon-term")
-		}
+		stop, start := serviceCommand("stop", "cfmon-term"), serviceCommand("start", "cfmon-term")
 		if output, err := stop.CombinedOutput(); err != nil {
 			t.Fatal(string(output))
 		}
@@ -372,6 +389,9 @@ func TestInstallerLifecycle(t *testing.T) {
 		t.Logf("十秒指标上报次数：%d；测试服务端指示间隔为两秒", reports.Load()-startReports)
 	})
 	t.Run("核对实际服务进程的内存硬上限", func(t *testing.T) {
+		if containerMode {
+			t.Skip("容器模式复用业务容器配额，不设置独立服务硬上限")
+		}
 		for _, item := range []struct{ role, limit string }{{"probe", "134217728"}, {"terminal", "536870912"}} {
 			t.Run(item.role, func(t *testing.T) {
 				data, err := os.ReadFile(filepath.Join("/run/cfmonitor", item.role+".json"))
@@ -502,12 +522,7 @@ func TestInstallerLifecycle(t *testing.T) {
 			}
 		}
 		for _, service := range []string{"cf-probe", "cfmon-term"} {
-			var status *exec.Cmd
-			if _, err := os.Stat("/etc/alpine-release"); err == nil {
-				status = exec.Command("rc-service", service, "status")
-			} else {
-				status = exec.Command("systemctl", "is-active", "--quiet", service)
-			}
+			status := serviceCommand("status", service)
 			if status.Run() == nil {
 				t.Fatalf("卸载后服务 %s 仍在运行", service)
 			}

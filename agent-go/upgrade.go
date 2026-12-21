@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"os/exec"
@@ -93,6 +94,6 @@ func runUpgrade(configPath string) error {
 	}
 	cmd := exec.Command("sh", path)
 	cmd.Stdin = bytes.NewReader(config)
-	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	cmd.Stdout, cmd.Stderr = log.Writer(), log.Writer()
 	return cmd.Run()
 }

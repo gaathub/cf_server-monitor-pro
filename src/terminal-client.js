@@ -81,7 +81,6 @@ export const TERMINAL_CLIENT_JS = String.raw`
     $('output-status').textContent = $('output-text').value ? '长按文字选择需要的部分，再点“复制选区”。' : '当前没有输出；终端产生内容后可点击“刷新输出”。';
     $('output-modal').classList.remove('hidden');
     $('output-text').focus({ preventScroll: true });
-    renderOutputLinks();
   }
 
   function copyOutput(selectedOnly) {
@@ -108,20 +107,6 @@ export const TERMINAL_CLIENT_JS = String.raw`
     }, fallback);
   }
 
-  // 只识别原文，不请求链接；URL 查询参数和编码保持原样。
-  function outputLinks(text) {
-    var matches = String(text || '').match(/https?:\/\/[^\s<>"'\x00-\x1f]+/gi) || [];
-    return Array.from(new Set(matches.map(function (raw) {
-      var url = raw.replace(/[.,;，。；！!、]+$/, '');
-      while (/[)\]}]$/.test(url)) {
-        var last = url.slice(-1), open = { ')': '(', ']': '[', '}': '{' }[last];
-        if (url.split(last).length <= url.split(open).length) break;
-        url = url.slice(0, -1);
-      }
-      return url;
-    }))).slice(0, 100);
-  }
-
   function copyLink(url) {
     // 从点击事件同步调用 Clipboard API，保留 Safari 的用户操作资格。
     function fallback() {
@@ -136,18 +121,15 @@ export const TERMINAL_CLIENT_JS = String.raw`
     return navigator.clipboard.writeText(url).then(function () { toast('完整链接已复制'); return true; }, fallback);
   }
 
-  function renderOutputLinks() {
-    var box = $('output-links');
-    if (!box) return;
-    box.textContent = '';
-    outputLinks($('output-text').value).forEach(function (url) {
-      var row = document.createElement('div'); row.className = 'output-link';
-      var button = document.createElement('button'); button.type = 'button'; button.textContent = url;
-      button.title = '复制完整链接'; button.addEventListener('click', function () { copyLink(url); });
-      var open = document.createElement('a'); open.href = url; open.textContent = '打开链接';
-      open.target = '_blank'; open.rel = 'noopener noreferrer';
-      row.appendChild(button); row.appendChild(open); box.appendChild(row);
-    });
+  function copyTerminalSelection() {
+    var text = term && term.getSelection();
+    if (!text) return;
+    function fallback() {
+      // 自动复制失败时不抢走终端焦点或清除选区，仍可使用系统复制快捷键。
+      toast('浏览器未允许自动复制，请按 Ctrl+Shift+C 复制选区');
+    }
+    if (!navigator.clipboard || !navigator.clipboard.writeText) { fallback(); return; }
+    navigator.clipboard.writeText(text).then(function () { toast('选中内容已复制'); }, fallback);
   }
 
   function setStatus(kind, text) {
@@ -811,6 +793,32 @@ export const TERMINAL_CLIENT_JS = String.raw`
   }
 
   function bindUI() {
+    var more = document.querySelector('.terminal-more');
+    // 菜单内完成操作、点击外部或键盘移出菜单时统一收起。
+    more.addEventListener('click', function (e) {
+      if (e.target.closest('button')) more.open = false;
+    });
+    document.addEventListener('pointerdown', function (e) {
+      if (!more.contains(e.target)) more.open = false;
+    });
+    document.addEventListener('focusin', function (e) {
+      if (!more.contains(e.target)) more.open = false;
+    });
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' && more.open) { more.open = false; more.querySelector('summary').focus(); }
+    });
+    var selectingOutput = false;
+    $('term').addEventListener('pointerdown', function (e) {
+      selectingOutput = e.pointerType === 'mouse' && e.button === 0;
+    });
+    // xterm 在 document 的 mouseup 中完成选区；随后同步复制，保留用户操作资格。
+    window.addEventListener('mouseup', function (e) {
+      if (!selectingOutput || e.button !== 0) return;
+      selectingOutput = false;
+      copyTerminalSelection();
+    });
+    document.addEventListener('pointercancel', function () { selectingOutput = false; });
+    window.addEventListener('blur', function () { selectingOutput = false; });
     $('btn-send').addEventListener('click', function () { sendLine($('cmd').value); });
     $('btn-history').addEventListener('click', openHistory);
     $('btn-snippets').addEventListener('click', openSnippets);

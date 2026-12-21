@@ -120,11 +120,14 @@ tbody tr:hover{background:var(--ui-soft)}
 .node-create input{width:230px}
 .node-actions{display:flex;flex-wrap:wrap;gap:8px}
 .install-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
-.install-actions input{flex:1;min-width:100px}
+.agent-command textarea{display:block;width:100%;box-sizing:border-box;resize:vertical;min-height:90px;max-height:220px;margin:8px 0;padding:10px;border:1px solid var(--ui-line);border-radius:7px;background:var(--ui-surface);color:var(--ui-text);font:13px/1.6 Consolas,monospace;overflow-wrap:anywhere;white-space:pre-wrap}
+.agent-command label{margin-top:20px}
+.agent-command .actions{display:flex;justify-content:flex-end;margin-top:16px}
 .node-table td:nth-child(1){font-weight:600;min-width:120px}
 .node-table td:last-child{min-width:350px}
 .admin-search{display:grid;gap:6px;max-width:400px;color:var(--ui-muted);font-size:12px;margin:16px 0}
 .inline-feedback{background:#fff3f3;border:1px solid #edc6c8;color:#9f2430;padding:12px 16px;border-radius:8px}
+.inline-feedback.is-success{background:#edf8f2;border-color:#a7d9be;color:#12643b}
 .setting-notice{background:var(--ui-soft);padding:12px;border:1px solid var(--ui-line);border-radius:8px}
 .settings-grid{display:grid;grid-template-columns:1fr 1fr;gap:28px;margin-top:24px}
 .settings-grid>div{min-width:0}
@@ -183,7 +186,6 @@ details[open]>.settings-heading:after{content:'收起设置 −'}
 .node-table td:last-child{margin-top:12px}
 .node-table td:last-child:before{display:none}
 .node-table .btn{min-height:44px}
-.node-table .install-actions input{width:100%!important;flex-basis:100%}
 .card{padding:20px}
 .modal{padding:12px}
 .modal-content{max-height:88dvh;margin:12px auto}
@@ -219,7 +221,7 @@ details[open]>.settings-heading:after{content:'收起设置 −'}
 .chart-full{grid-column:auto}
 .header-card,.chart-card{padding:18px!important}
 .detail-facts{gap:14px}
-.node-create label,.node-create input,.node-create select,.node-create .btn{width:100%}
+.node-create label,.node-create input,.node-create .btn{width:100%}
 .node-create label{flex:1 1 100%}
 .node-tools .search-field{max-width:none;flex-basis:100%}
 .node-tools select{min-height:44px}
@@ -263,6 +265,6 @@ export const UI_CLIENT_JS = String.raw`
     var title=modal.querySelector('h3');if(title){if(!title.id)title.id=modal.id+'-title';modal.setAttribute('aria-labelledby',title.id);}
     new MutationObserver(function(){var visible=getComputedStyle(modal).display!=='none';if(visible&&active!==modal){previous=document.activeElement;active=modal;var first=modal.querySelector('button,input:not([type=hidden]),select,textarea,a');if(first)first.focus();}else if(!visible&&active===modal){active=null;if(previous&&previous.isConnected)previous.focus();}}).observe(modal,{attributes:true,attributeFilter:['style','class']});
   });
-  document.addEventListener('keydown',function(e){if(!active)return;var items=Array.from(active.querySelectorAll('button:not(:disabled),input:not([type=hidden]),select,textarea,a[href]')).filter(function(el){return el.getClientRects().length;});if(e.key==='Escape'){var cancel=active.querySelector('#modal-cancel,#btn-output-close,[onclick*="closeModal"],[onclick*="closeRankModal"],[onclick*="closeWelcomePopup"]');if(cancel)cancel.click();}if(e.key==='Tab'&&items.length){var first=items[0],last=items[items.length-1];if(e.shiftKey&&document.activeElement===first){e.preventDefault();last.focus();}else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first.focus();}}});
+  document.addEventListener('keydown',function(e){if(!active)return;var items=Array.from(active.querySelectorAll('button:not(:disabled),input:not([type=hidden]),select,textarea,a[href]')).filter(function(el){return el.getClientRects().length;});if(e.key==='Escape'){var cancel=active.querySelector('#modal-cancel,#btn-output-close,[data-modal-close],[onclick*="closeModal"],[onclick*="closeRankModal"],[onclick*="closeWelcomePopup"]');if(cancel)cancel.click();}if(e.key==='Tab'&&items.length){var first=items[0],last=items[items.length-1];if(e.shiftKey&&document.activeElement===first){e.preventDefault();last.focus();}else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first.focus();}}});
 })();
 `;

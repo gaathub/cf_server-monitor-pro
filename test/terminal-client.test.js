@@ -33,7 +33,7 @@ function harness(fetchImpl = async () => ({ ok: true, status: 200, json: async (
       close() { this.readyState = 3; if (this.onclose) this.onclose(); }
     },
   });
-  const exports = 'globalThis.api = { handleControl, handleFrame, attachSocket, assignSession, sendBinary, doSend, reattach, startSession, sendMultiline, outputSnapshot, copyOutput, showOutput, outputLinks, copyLink, requestSession,'
+  const exports = 'globalThis.api = { handleControl, handleFrame, attachSocket, assignSession, sendBinary, doSend, reattach, startSession, sendMultiline, outputSnapshot, copyOutput, showOutput, copyTerminalSelection, copyLink, requestSession,'
     + 'setup: function(t) { term = t; }, stop: function() { intentionalClose = true; },'
     + 'state: function() { return { sessionId, lastAck, terminalReady, connecting, intentionalClose, reconnectTimer, reconnectCountdownTimer, reconnectReason }; } };';
   vm.runInContext(TERMINAL_CLIENT_JS.replace("  if (document.readyState === 'loading')", exports + "\n  if (document.readyState === 'loading')"), context);
@@ -274,11 +274,21 @@ test('批量命令遇到连接切换立即停止，将剩余命令保留在输�
 });
 
 
-test('链接保留原始编码和查询参数，去重并排除外层标点，不发网络请求', () => {
-  const h = harness();
-  const url = 'https://sub.example/path?a=AbC%2F&token=xyz#section';
-  assert.deepEqual(Array.from(h.api.outputLinks('订阅：(' + url + ')。\n' + url)), [url]);
-  assert.deepEqual(Array.from(h.api.outputLinks('https://example/a_(b)')), ['https://example/a_(b)']);
+test('终端空选区不复制，选区原文直接写入剪贴板且失败不改变选区', async () => {
+  const h = harness(), copied = [];
+  let selection = '';
+  h.term.getSelection = () => selection;
+  h.context.navigator.clipboard = { writeText(text) { copied.push(text); return Promise.resolve(); } };
+  h.api.copyTerminalSelection();
+  assert.deepEqual(copied, []);
+  selection = '中文输出 https://sub.example/?token=AbC%2F%3D';
+  h.api.copyTerminalSelection();
+  assert.deepEqual(copied, [selection]);
+  h.context.navigator.clipboard.writeText = () => Promise.reject(new Error('denied'));
+  h.api.copyTerminalSelection();
+  await new Promise(setImmediate);
+  assert.match(h.element('toast').textContent, /Ctrl\+Shift\+C/);
+  assert.equal(h.term.getSelection(), selection);
 });
 
 test('点击复制完整订阅链接同步调用剪贴板，拒绝时保留完整可选原文', async () => {
