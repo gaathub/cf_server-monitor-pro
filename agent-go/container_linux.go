@@ -21,21 +21,6 @@ type containerStats struct {
 	sampled                          time.Time
 }
 
-func inContainer() bool {
-	for _, path := range []string{"/.dockerenv", "/run/.containerenv"} {
-		if _, err := os.Stat(path); err == nil {
-			return true
-		}
-	}
-	data, _ := os.ReadFile("/proc/1/cgroup")
-	for _, name := range []string{"docker", "kubepods", "containerd", "libpod", "lxc"} {
-		if strings.Contains(string(data), name) {
-			return true
-		}
-	}
-	return os.Getenv("container") != ""
-}
-
 func cgroupPaths(groups, mounts string) map[string]string {
 	paths := map[string]string{}
 	unescape := strings.NewReplacer(`\040`, " ", `\011`, "\t", `\012`, "\n", `\134`, `\`)

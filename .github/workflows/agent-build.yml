@@ -106,6 +106,10 @@ jobs:
             docker build --build-arg IMAGE="$base" -f agent-go/test-platforms/container.Dockerfile -t cfmonitor-container-test .
             container=$(docker run -d --memory=384m --cpus=0.5 --pids-limit=192 -v "$PWD/artifacts:/work:ro" -v "$PWD/agent-go/install.sh:/test/install.sh:ro" cfmonitor-container-test)
             trap 'docker rm -f "$container" >/dev/null 2>&1 || true' EXIT
+            if [ "$base" = debian:bookworm-slim ]; then
+              # Debian 12 沙盒：移除传统标记，验证命名空间和挂载信息仍可自动识别。
+              docker exec "$container" sh -c 'rm -f /.dockerenv /run/.containerenv; test ! -e /run/systemd/container'
+            fi
             docker exec -e GITHUB_ACTIONS=true -e CFMON_INSTALL_INTEGRATION=1 -e CFMON_INSTALL_CONTAINER=1 -e CFMON_INSTALL_BINARY=/work/cfmonitor-linux-$arch -e CFMON_INSTALL_TEMPLATE=/test/install.sh "$container" /work/agent-test-$arch -test.run=TestInstallerLifecycle -test.v -test.timeout=480s
             docker rm -f "$container" >/dev/null
             trap - EXIT

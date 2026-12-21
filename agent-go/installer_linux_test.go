@@ -254,6 +254,14 @@ func TestInstallerLifecycle(t *testing.T) {
 			t.Fatal("没有实际指标上报")
 		}
 		if containerMode {
+			var installedConfig Config
+			data, err := os.ReadFile(defaultConfig)
+			if err != nil || json.Unmarshal(data, &installedConfig) != nil || installedConfig.MetricsScope != "container" {
+				t.Fatal("安装器未使用统一环境检测结果配置容器范围")
+			}
+			if evidence, err := exec.Command(goodPath, "environment").CombinedOutput(); err != nil || !strings.HasPrefix(string(evidence), "container|") {
+				t.Fatalf("探针环境判断与安装器不一致：%s %v", evidence, err)
+			}
 			metrics := reportedMetrics.Load().(map[string]string)
 			if metrics["metrics_scope"] != "container" || metrics["ram_total"] != "384" || metrics["cpu_info"] != "容器配额：0.50 核" {
 				t.Fatalf("未按 Docker 384MiB/半核配额采集：%v", metrics)

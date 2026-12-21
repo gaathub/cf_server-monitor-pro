@@ -81,7 +81,7 @@ func newCollector(c Config) (*collector, error) {
 		return nil, fmt.Errorf("无法读取 CPU 计数")
 	}
 	p := &collector{c: c, static: s, prev: stats[0], sampled: time.Now(), dynamic: map[string]string{"ip_v4": "0", "ip_v6": "0", "ping_ct": "0", "ping_cu": "0", "ping_cm": "0", "ping_bd": "0"}, http: newHTTPClient()}
-	if c.MetricsScope == "container" || (c.MetricsScope == "" && inContainer()) {
+	if c.MetricsScope == "container" || (c.MetricsScope == "" && containerEvidence(os.ReadFile, os.Getenv) != "") {
 		p.container, err = newContainerStats()
 		if err != nil {
 			return nil, err

@@ -133,17 +133,14 @@ case "$(uname -m)" in
 esac
 [ -r /etc/os-release ] || { failure '缺少系统发行版信息。'; exit 1; }
 . /etc/os-release
-CONTAINER=0
-if [ -f /.dockerenv ] || [ -f /run/.containerenv ] || [ -n "${container:-}" ] ||
-   grep -Eq 'docker|kubepods|containerd|libpod|lxc' /proc/1/cgroup 2>/dev/null; then CONTAINER=1; fi
+# 首次安装的容器判断由校验后的 Agent 完成；已有服务入口用于下载前恢复和卸载。
 if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then MANAGER=systemd
 elif command -v rc-service >/dev/null 2>&1 && command -v supervise-daemon >/dev/null 2>&1 && [ -f /run/openrc/softlevel ]; then MANAGER=openrc
-elif [ "$CONTAINER" = 1 ]; then MANAGER=container
-else failure '未检测到运行中的 systemd/OpenRC，且当前环境不是可识别的容器。'; exit 1; fi
-case "$ID" in
-  debian|ubuntu|alpine) : ;;
-  *) [ "$MANAGER" = container ] || { failure '普通服务器目前支持 Debian、Ubuntu、Alpine。'; exit 1; } ;;
-esac
+elif [ -x "$ROOT/services/cf-probe" ] || [ -x "$ROOT/services/cfmon-term" ]; then MANAGER=container
+else MANAGER=pending; fi
+if [ "${1:-}" = --uninstall ] && [ "$MANAGER" = pending ]; then
+  failure '未找到已安装的探针服务入口，无法确认卸载方式。'; exit 1
+fi
 [ -c /dev/ptmx ] && [ -d /dev/pts ] || { failure '缺少交互终端 /dev/pts，请检查容器配置。'; exit 1; }
 mkdir -p "$ROOT"
 chmod 700 "$ROOT"
@@ -157,7 +154,7 @@ echo "$$" > "$LOCK/pid"
 [ ! -f "$LOG" ] || [ "$(wc -c < "$LOG")" -lt 65536 ] || mv -f "$LOG" "$LOG.previous"
 trap finish EXIT
 trap 'exit 1' HUP INT TERM
-success "环境就绪：$ID / $ARCH / $MANAGER；目标版本 $CFMON_RELEASE_VERSION。"
+info "基础环境：$ID / $ARCH；目标版本 $CFMON_RELEASE_VERSION。"
 step '检查上次中断的安装'
 if [ -r "$PENDING" ]; then BACKUP=$(cat "$PENDING");
 elif [ -r "$LEGACY_PENDING" ]; then PENDING_FILE=$LEGACY_PENDING; BACKUP=$(cat "$LEGACY_PENDING"); fi
@@ -167,6 +164,11 @@ if [ -n "$BACKUP" ]; then
     "$LEGACY_BACKUPS"/*) [ -f "$BACKUP/changed" ] ;;
     *) failure '中断记录路径无效，拒绝修改系统。'; exit 1 ;;
   esac
+  if [ "$MANAGER" = pending ]; then
+    # 首次安装在服务脚本落盘前被强杀时，可用已校验备份清单确定恢复方式。
+    if grep -Fxq "$ROOT/services/cf-probe" "$BACKUP/changed"; then MANAGER=container
+    else failure '无法确认中断事务的服务管理方式，保留备份并停止。'; exit 1; fi
+  fi
   warning '发现上次中断的切换，先恢复旧版本再继续。'
   restore || exit 1
   rm -f "$PENDING_FILE"
@@ -233,11 +235,33 @@ fi
 if ! printf '%s  %s\n' "$SHA" "$TMP/cfmonitor" | sha256sum -c - >/dev/null 2>&1; then failure '程序 SHA256 校验失败，拒绝安装。'; exit 1; fi
 chmod 700 "$TMP/cfmonitor"
 [ "$("$TMP/cfmonitor" version)" = "$CFMON_RELEASE_VERSION" ] || { failure '程序版本与固定清单不一致，拒绝安装。'; exit 1; }
+step '自动识别主机与容器环境'
+if ! ENVIRONMENT=$("$TMP/cfmonitor" environment 2>> "$LOG"); then
+  failure "环境检测程序执行失败，请确认后台与探针下载版本配套发布；未切换现有服务；详细记录：$LOG"; exit 1
+fi
+case "$ENVIRONMENT" in
+  container\|*) SCOPE=container; [ "$MANAGER" != pending ] || MANAGER=container ;;
+  host\|*)
+    SCOPE=host
+    if [ "$MANAGER" = pending ] || [ "$MANAGER" = container ]; then
+      warning "检测结果：${ENVIRONMENT#*|}。"
+      failure '未发现运行中的 systemd/OpenRC，也无法确认容器隔离；请提供沙盒平台名称及上述检测结果。未切换现有服务。'
+      exit 1
+    fi
+    ;;
+  *) failure '环境检测结果无效，未切换现有服务。'; exit 1 ;;
+esac
+case "$ID" in
+  debian|ubuntu|alpine) : ;;
+  *) [ "$MANAGER" = container ] || { failure '普通服务器目前支持 Debian、Ubuntu、Alpine。'; exit 1; } ;;
+esac
+success "环境已识别：$ID / $ARCH / $MANAGER；依据：${ENVIRONMENT#*|}。"
 if "$TMP/cfmonitor" self-test > "$TMP/self-test.log" 2>&1; then
   success '程序自检通过。'
 else
   printf '\n程序自检诊断：\n' >> "$LOG"
   cat "$TMP/self-test.log" >> "$LOG"
+  if [ "$SCOPE" = container ]; then warning '请确认沙盒提供可读取的 /proc、当前容器 cgroup 和 /dev/pts；不会回退采集宿主机指标。'; fi
   failure "程序自检失败，未切换现有服务；详细记录：$LOG"
   exit 1
 fi
@@ -246,7 +270,6 @@ if [ -f "$CONFIG" ]; then cp -p "$CONFIG" "$TMP/config.json";
 elif [ -f /etc/cfmonitor/config.json ]; then cp -p /etc/cfmonitor/config.json "$TMP/config.json";
 elif [ -f /etc/cfmon-term/config.json ]; then cp -p /etc/cfmon-term/config.json "$TMP/config.json"; fi
 # 新安装从后台接收完整身份；升级/修复可传 {}，保留原配置和网卡规则。
-if [ "$CONTAINER" = 1 ]; then SCOPE=container; else SCOPE=host; fi
 if "$TMP/cfmonitor" configure --scope "$SCOPE" --config "$TMP/config.json" > "$TMP/configure.log" 2>&1; then
   success '节点配置已安全保存。'
 else

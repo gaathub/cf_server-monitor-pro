@@ -25,7 +25,7 @@ func main() {
 }
 func run(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("请选择 probe、terminal、health、configure、service、supervise、background、upgrade、self-test 或 version")
+		return fmt.Errorf("请选择 probe、terminal、health、configure、environment、service、supervise、background、upgrade、self-test 或 version")
 	}
 	mode := args[0]
 	if mode == "version" || mode == "--version" {
@@ -74,6 +74,9 @@ func run(args []string) error {
 	}
 	if mode == "self-test" {
 		return platformSelfTest()
+	}
+	if mode == "environment" {
+		return printEnvironment()
 	}
 	if mode == "upgrade" {
 		return runUpgrade(*path)
