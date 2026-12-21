@@ -2,15 +2,15 @@
 
 # CF Server Monitor Pro
 
-基于 Cloudflare Workers、D1 和 Durable Objects 的 Serverless 服务器监控面板，支持 Linux/Alpine 双服务 Agent、网页终端、流量统计、动态上报频率和 Windows 指标探针。
+基于 Cloudflare Workers、D1 和 Durable Objects 的 Serverless 服务器监控面板，支持 Linux/Alpine 双服务 Agent、现有业务容器内探针、网页终端、流量统计、动态上报频率和 Windows 指标探针。
 
 </div>
 
 ## 部署前先了解
 
-- 本项目的 Worker 运行在 Cloudflare；监控节点是另外安装 Agent 的 VPS 或 Windows 服务器。发布 Worker 不会自动升级已经安装在 VPS 上的 Agent。
+- 本项目的 Worker 运行在 Cloudflare；监控节点是另外安装 Agent 的 VPS、现有业务容器或 Windows 服务器。发布 Worker 不会自动升级已经运行的 Agent。
 - 本仓库已配置 D1 绑定 `DB`、三个 SQLite-backed Durable Objects，以及 DO 首次创建迁移。部署到你自己的 Cloudflare 账户前，必须把 `wrangler.toml` 中的 `database_id` 换成你账户中 `monitor_db` 的真实 ID。
-- 推荐使用 GitHub Actions 发布：推送代码会构建和验收；只有从 `main` 手动运行工作流才会创建/更新 Release，并部署带固定 Agent 清单的 Worker。
+- 推荐使用 GitHub Actions 发布：推送相关代码会构建和验收；只有从最新 `main` 手动运行工作流才会发布配套 Release 并部署 Worker。Linux / 容器安装命令和菜单升级自动使用最新正式 Release，后台无需填写版本号。
 - 不要把 API 密钥、管理员密码、Cloudflare API Token 或节点安装命令提交到 Git、Issue、聊天或公开日志。
 
 ## 部署流程
@@ -55,33 +55,76 @@
 
 1. 执行 Worker 语法检查、单元测试和 Wrangler dry-run 构建。
 2. 在 Linux amd64 与 arm64 原生 Runner 构建静态 Agent，并做竞态、PTY、协议和系统自检。
-3. 在 Debian、Ubuntu、Alpine 六种“架构 × 发行版”隔离环境验收首次安装、重复安装、双服务真实握手、失败回滚等生命周期。
-4. 生成双架构程序、`manifest.json`、`SHA256SUMS` 并保存为 Actions artifact。
+3. 在 Debian、Ubuntu、Alpine 的两种架构上，分别验收 systemd/OpenRC 主机环境与无 systemd 业务容器，覆盖首次安装、重复安装、双服务真实握手、独立升级、进程恢复和失败回滚；Debian 12 容器包含移除传统容器标记的识别场景。
+4. 生成双架构程序、配套安装脚本、`manifest.json`、`SHA256SUMS` 并保存为 Actions artifact。
 
 普通 push **不会**创建 Release，也不会部署 Worker。检查 `worker`、两个 `linux` 矩阵项和 `package` 都成功后，再手动发布：
 
 1. GitHub → **Actions** → **二进制 Agent 构建、验收与发布** → **Run workflow**。
 2. Branch 选择 `main`，点击绿色 **Run workflow**。
-3. 手动运行会重新执行验收；通过后，发布到 `agent-<完整提交号>` 标签的 GitHub Release，上传 amd64/arm64 二进制、清单和 SHA256 文件。
-4. 工作流从公开 Release 地址回读文件并核对摘要，再将 `AGENT_BINARY_MANIFEST` 部署到 Cloudflare Worker。部署使用 `--keep-vars` 保留控制台现有变量与 Secrets。
+3. 手动运行会重新执行验收，并确认发布提交仍是最新 `main`。通过后先创建 `agent-<完整提交号>` 草稿 Release，上传 amd64/arm64 二进制、配套安装脚本、清单和 SHA256 文件；回读验证完整后才转为正式版并设为 Latest。
+4. 工作流从公开 Release 地址再次回读文件并核对摘要，随后部署自动读取最新正式 Release 的 Worker。部署使用 `--keep-vars` 保留控制台现有变量与 Secrets；不再配置或读取 `AGENT_BINARY_MANIFEST`。
 5. 确认 `publish-and-deploy` 为绿色成功。若显示 Skipped，通常代表本次是 push 触发而非 `workflow_dispatch`；若失败，打开失败步骤查看日志。不要把包含机密的安装命令或完整环境变量日志贴到公开位置。
 
-> Release 发布和 Worker 部署是两件事：Release 有文件不代表 Worker 已配置新清单。只有 `publish-and-deploy` 成功后，后台才会生成该固定版本的 Linux/Alpine 安装命令。
+> 首次从旧流程迁移时，必须完成配套 Release 发布和新版 Worker 部署，并从后台重新复制一次安装命令。新版命令不带版本号，执行时读取 Latest 正式 Release；本次安装随后锁定该 Release 的脚本和程序，避免安装途中发布新版本造成文件混用。安装日志中的“目标版本”仅用于追溯，不需要用户填写。之后仅发布新 Agent 时，已部署的新版 Worker 会读取新的 Latest，已运行节点仍需主动升级。
+
+> Fork 部署注意：当前 Agent 下载仓库在下载模块中明确指向 `gaathub/cf_server-monitor-pro`。若希望使用自己 Fork 发布的二进制，需同步修改 [src/binary-install.js](src/binary-install.js) 开头的 Release 仓库地址后再部署；只 Fork 或只发布自己仓库的 Release 不会自动切换下载源。
 
 ### 5. 添加节点并安装或升级 Agent
 
 1. 打开新部署的 Worker HTTPS 地址，使用第一次初始化的管理员账号登录。
-2. 后台 **节点列表** 添加节点，选择 Linux（Debian/Ubuntu）、Alpine 或 Windows 对应环境。
-3. Linux/Alpine 节点：复制最新安装命令，在目标 VPS 以 `root` 或 `sudo` 执行。命令会下载固定版本安装脚本并校验 SHA256，再安装 amd64/arm64 对应程序。
+2. 后台 **节点列表** 添加节点，无需选择 Linux、Windows 或容器。初始显示“待探针识别”，安装后由已认证的探针上报实际环境。
+3. Linux/Alpine 主机或现有业务容器：复制 **Linux / 容器** 命令，在目标环境的 root Shell 中执行；普通主机也可先用 `sudo -i` 切换。命令会取得最新正式 Release 的配套安装脚本、校验 SHA256，再自动选择 amd64/arm64 程序及服务管理方式。
 4. 等待命令输出“安装/升级/修复完成”以及两个服务握手成功；回到面板确认节点在线，并实际打开终端验证。
 5. 已安装的旧版节点需先重新执行一次新版后台安装命令，完成迁移并安装 `starmt`；之后每次发布新 Agent，只需在 VPS 终端运行 `starmt` 并选择升级。也可继续重新复制后台节点命令手动升级。Release/Worker 部署不会推送或远程执行 VPS 升级。
-6. Windows 节点继续使用面板生成的 PowerShell 指标安装命令；当前不提供 Windows 网页终端。
+6. Windows 节点使用同一安装窗口提供的 Windows 命令，在管理员 PowerShell 中执行；当前不提供 Windows 网页终端。系统由探针识别，Shell 与 PowerShell 语法仍需按实际终端选择。
 
-Linux Agent 以两个独立服务运行：`cf-probe` 负责指标，`cfmon-term` 负责 PTY 终端。探针程序、配置、升级脚本和本地备份集中在 `/opt/cfmonitor`，通过 `starmt` 菜单升级、卸载或查看日志。升级任务由 systemd 独立单元或 OpenRC 后台进程运行，即使重启终端服务导致网页终端断开，任务仍会继续。升级会重启服务并结束正在运行的终端 Shell；升级保留配置和云端历史，卸载会删除本地探针配置及备份。安装器失败时会尝试恢复旧服务；强制中断留下的事务在下一次安装时先恢复再继续。
+Linux Agent 以两个独立服务运行：`cf-probe` 负责指标，`cfmon-term` 负责 PTY 终端。探针程序、配置、升级脚本和本地备份集中在 `/opt/cfmonitor`，通过 `starmt` 菜单升级、卸载、查看日志与连接状态，容器还支持重启探针。菜单发起的后台升级与网页终端分离：主机使用 systemd 独立单元或 OpenRC 后台进程，无 systemd 容器使用 Agent 自带守护方式。升级会重启服务并结束原终端 Shell；独立升级任务继续执行，但不恢复原会话和原会话中运行的命令。升级保留配置和云端历史，卸载会删除本地探针配置及备份。安装器失败时会尝试恢复旧服务；强制中断留下的事务在下一次安装时先恢复再继续。
+
+### 6. 现有业务容器安装与启动命令
+
+先在**目标容器内部的 root 终端**执行后台生成的 Linux / 容器安装命令，等探针安装成功后，再配置容器重启时的启动入口。无需在容器里安装 systemd；安装器会识别运行中的 systemd/OpenRC，否则在确认容器环境后使用自带守护进程。不能确认环境或读取所需资源接口时会停止，不会直接改为采集宿主机指标。
+
+如果平台的“启动命令”字段直接接收容器主进程命令，按下表填写。**保留原业务命令及其参数，只在前面加 `/opt/cfmonitor/container-start`。**
+
+| 使用情况 | 原启动命令示例 | 安装成功后填写 |
+| --- | --- | --- |
+| Debian 12 纯沙盒，无其他业务 | `sleep infinity` | `/opt/cfmonitor/container-start sleep infinity` |
+| Node.js 业务 | `node /app/server.js` | `/opt/cfmonitor/container-start node /app/server.js` |
+| Python 业务 | `python3 /app/main.py` | `/opt/cfmonitor/container-start python3 /app/main.py` |
+| 原有启动脚本 | `bash /app/start.sh` | `/opt/cfmonitor/container-start bash /app/start.sh` |
+
+- **不要只填 `/opt/cfmonitor/container-start` 或 `starmt start` 作为唯一主进程。** 两者启动探针后会返回；应继续运行原来的前台业务命令。表中的 `sleep infinity` 仅用于无业务的 Debian 沙盒，其他镜像应使用自身支持的前台保活命令。
+- 原命令包含 `cd`、`&&`、管道或变量展开时，需要保留 Shell 语义。例如原命令为 `cd /app && node server.js`，可填写 `/opt/cfmonitor/container-start sh -c 'cd /app && exec node server.js'`。平台可能有自己的引号解析规则，应核对实际执行结果。
+- 镜像已有 ENTRYPOINT 初始化脚本时，不要直接覆盖。应在原脚本中、启动业务之前调用 `/opt/cfmonitor/container-start` 或 `starmt start`，再保留原有业务启动逻辑。平台的“启动命令”若只是传给 ENTRYPOINT 的参数，也应按原镜像要求配置，不能直接套用表格。
+- 当前启动入口需要 root 权限。传入业务命令后，入口启动两个探针服务，再以 `exec` 运行该业务；某个探针服务启动失败会提示，但仍尝试启动业务。入口文件本身不存在或业务命令写错时，无法保证业务启动。
+- 卸载探针前先移除业务启动流程中的调用，否则下次启动会引用已删除的入口。
+
+| 操作 | 探针如何恢复 |
+| --- | --- |
+| 关闭 SSH 或网页终端 | 安装成功后，守护进程继续运行，无需修改启动命令 |
+| 重启原容器，保留原可写层 | 需要在原业务启动流程中接入上述启动入口 |
+| 删除、重建或平台重新部署容器 | 除保留启动调用，还需持久化 `/opt/cfmonitor`（包含敏感配置），或在镜像中预装；新容器首次挂载空目录时仍需安装 |
+
+容器 CPU、内存和 Swap 按当前容器 cgroup 的可见限制采集；网络、进程和连接按当前命名空间统计。磁盘显示容器可见文件系统容量，不代表独占可写层配额；不提供独立容器负载时不拿宿主机负载代替。为满足“只监控当前容器”，不要共享宿主机 PID 或网络命名空间；需要可读取的 `/proc`、当前容器 cgroup 和可用 `/dev/pts`，不要求为探针开启特权容器或修改业务资源限制。
+
+### 7. 最近几次更新与迁移注意事项
+
+以下按提交列出近期功能变化；推送源码、发布 Release 和部署 Worker 是不同步骤，提交记录本身不代表线上已经更新。
+
+| 提交 | 主要改动 | 使用时注意 |
+| --- | --- | --- |
+| `62eefb4` | 安装、菜单升级自动读取最新正式 Release；脚本与二进制配套发布 | 旧流程命令需从新版后台重新复制一次；不需要手动指定版本，现有节点仍需主动升级 |
+| `8cbec37` | 安装器与探针共用环境识别，补充 Debian 12 沙盒的挂载与隔离信息判断 | 缺少 Docker 常见标记也能依据实际证据识别；缺少 systemd 本身不会直接判为容器 |
+| `9262f11` | 容器启动入口在探针服务启动异常时仍尝试运行传入业务 | 必须保留原业务命令和原镜像初始化过程；此机制不处理入口文件缺失 |
+| `42965bf` | 容器守护与容器指标、环境自动上报、终端选区复制和菜单收起 | 容器重启/重建需按上一节接入启动和持久化；后台添加节点无需选择环境 |
+| `cf29bd1` | 统一安装、维护菜单、升级与失败提示的控制台输出 | 根据最后的成功/失败和实际双握手判断结果；安装后运行 `starmt` 打开维护菜单 |
+
+桌面网页终端中，用鼠标左键拖选控制台输出，松开后自动复制选区。剪贴板权限被拒绝时保留选区并提示使用快捷键；没有选区时不会自动复制全部。“复制终端输出”面板只显示输出与复制操作，不再列出“打开某某链接”。更多菜单在执行清屏等操作后、点击外部或焦点移出时收起，重新点击输入框可以继续输入。
 
 ### 本地开发与手动部署（可选）
 
-适合开发 Worker 本身；这条路径不会自动生成、发布或配置 Agent Release 清单。
+适合开发 Worker 本身；这条路径不会自动构建或发布 Agent Release。新版 Worker 的安装入口读取配置在源码中的 Release 仓库，正式 Agent 文件仍需先配套发布。
 
 ```bash
 pnpm install --frozen-lockfile
@@ -97,24 +140,28 @@ pnpm build
 - **后台提示认证配置暂不可读取**：先检查 Worker 的 `DB` 绑定是否指向当前账户中的 `monitor_db`，再查看 Worker Logs 中 D1 连接/初始化错误。设置 `ADMIN_USER`、`ADMIN_PASS` 不会绕过数据库持久化。
 - **新增 GitHub Secrets 后发布仍提示缺凭据**：确认名称准确为 `CLOUDFLARE_API_TOKEN`、`CLOUDFLARE_ACCOUNT_ID`，Secrets 加在正确仓库的 Actions 范围，并从 `main` 手动重跑。
 - **构建绿色但 Release job 是 Skipped**：这是 push 验收流程的预期结果；要发布需在 Actions 手动 Run workflow 并选择 `main`。
-- **Release 已存在但 VPS 安装显示旧版本**：确认 `publish-and-deploy` 成功并重新从后台复制安装命令；旧 VPS 不会自动升级。
+- **Release 已存在但安装仍显示旧版本**：确认目标 Release 已正式发布并标为 Latest、不是草稿或预发布；首次迁移确认新版 Worker 已部署并重新复制安装命令。Fork 用户还需核对下载仓库地址。已运行节点不会因发布而自动升级。
+- **提示“环境检测程序执行失败”或最新 Release 缺少配套文件**：先核对正式 Release 是否同时包含两架构二进制、配套安装脚本、清单和摘要，并确认首次迁移已部署新版 Worker。不要跳过环境检测，也不要把新安装脚本拼接旧程序。
+- **复制的旧命令出现 HTTP 409 或脚本校验失败**：从新版后台重新复制一次命令。新版命令执行时获取最新正式 Release，不再通过版本参数选择程序；旧命令中固定的脚本摘要无法随发布变化。
+- **容器重启后探针离线**：检查原启动流程是否调用容器启动入口，以及平台是否实际重建了容器；若重建，检查安装目录持久化。只在终端手动启动一次不能替代容器启动配置。
+- **查看日志时提示 Permission denied**：日志文件不能作为命令执行。用 `tail -n 80 /opt/cfmonitor/install.log` 查看最近安装记录，或用 `tail -n 80 /opt/cfmonitor/upgrade.log` 查看后台升级记录，也可运行 `starmt` 选择查看日志；无需给日志添加执行权限。
 - **安装日志先说恢复旧版，随后又说安装完成**：安装器发现之前被中断的切换，会先回滚到旧版本再继续当前安装。以最后的安装完成及两个握手结果判断本次是否成功；若最终出现“安装失败”或服务握手未确认，检查 VPS 的 `/opt/cfmonitor/install.log` 和 systemd/OpenRC 服务日志。
 
 ## 功能概览
 
 - 多节点总览、单节点图表、CPU/内存/磁盘/进程/TCP/UDP、IPv4/IPv6 连通性、三网及字节延迟、累计流量和周期重置。
 - 通过 `PresenceHub` 按管理员/公开看板观看状态动态调整上报频率；可在系统设置调整频率策略。
-- Linux/Alpine 使用 Go 静态 Agent、真实 PTY、断线重连和网页终端；Windows 保留指标上报。
+- Linux/Alpine 主机及业务容器使用 Go 静态 Agent、真实 PTY、断线重连和网页终端；容器按其 cgroup 与命名空间采集，Windows 保留指标上报。
 - Telegram 告警与菜单管理（可选）；主题、背景、CSS/脚本自定义。
 - 当前终端为单会话交互；不含 SFTP/文件管理器和终端录屏。
 
-更多 Linux Agent 参数、恢复细节和验收边界见 [agent-go/README.md](agent-go/README.md)。
+更多 Linux Agent 参数、恢复细节和验收边界见 [Agent 使用说明](agent-go/README.md)；容器资源口径、环境识别和生命周期限制见 [容器探针与环境自动识别](docs/容器探针与自动识别.md)。
 
 ---
 
 ## 🚀 快速使用
 
-Worker 部署并完成管理员初始化后，在后台 **节点列表** 添加服务器，再点击对应行的 **复制安装**。Linux/Alpine 在 VPS 终端执行命令；Windows 使用管理员 PowerShell 执行命令。节点上线后在后台开启所需的动态频率和网页终端选项。
+Worker 部署并完成管理员初始化后，在后台 **节点列表** 添加服务器，无需选择系统，再点击对应行的 **复制安装**。Linux/Alpine 主机或业务容器在 root Shell 中执行 Linux / 容器命令；Windows 使用管理员 PowerShell 命令。Linux / 容器自动安装最新正式 Release。节点上线后在后台开启所需的动态频率和网页终端选项；容器重启自启按前文配置原业务启动流程。
 
 ---
 ## 📸 界面预览
@@ -156,7 +203,7 @@ Worker 部署并完成管理员初始化后，在后台 **节点列表** 添加�
 * **智能流量统计**：支持总流量累计，**新增按节点设定“重置日”**，每月自动清零重新统计。
 
 
-* **💻 全平台 Agent 支持**：后台一键生成挂载命令，完美支持 **Linux (Systemd)**、**Alpine (OpenRC)** 及 **Windows (PowerShell)**。
+* **💻 主机与容器 Agent 支持**：后台生成安装命令，支持 **Linux (systemd)**、**Alpine (OpenRC)**、**现有 Linux 业务容器（内置守护）** 及 **Windows (PowerShell 指标探针)**；由 Agent 自动上报环境，容器启动与资源边界见前文。
 * **🎨 极致视效与高定制性**：
 * 卡片、表格、世界地图三种视图无缝切换，本地记忆偏好。
 * AJAX 局部无感热更新，数据跳动页面不闪烁。
@@ -357,7 +404,7 @@ window.addEventListener('click', () => {
 
 ## 卸载节点 Agent
 
-Linux/Alpine VPS 可运行 `starmt`，选择“卸载探针”，并输入 `yes` 确认。卸载会停止并移除 `cf-probe`、`cfmon-term` 两个服务、`/opt/cfmonitor` 下的程序/配置/备份及命令入口；Cloudflare D1 流量历史和系统软件包会保留。也可以在后台节点列表复制该节点的一键卸载命令执行。卸载后可再从后台删除节点记录。
+Linux/Alpine 主机或业务容器可运行 `starmt`，选择“卸载探针”，并输入 `yes` 确认。容器先从原业务启动命令或脚本中移除探针启动调用，再执行卸载，避免下次启动引用已删除的入口。卸载会停止并移除 `cf-probe`、`cfmon-term` 两个服务、`/opt/cfmonitor` 下的程序/配置/备份及命令入口；Cloudflare D1 流量历史和系统软件包会保留。也可以在后台节点列表复制该节点的一键卸载命令执行。卸载后可再从后台删除节点记录。
 
 Windows 节点仍按后台生成的 PowerShell 卸载命令操作。不要照搬旧版只停止 `cf-probe` 的命令，因为当前 Linux Agent 还包含独立的终端服务。
 

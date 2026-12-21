@@ -1,6 +1,8 @@
-# CF Monitor 静态 Agent（待 Linux 集成验收）
+# CF Monitor 静态 Agent
 
 同一 Linux 可执行文件运行两个服务：cf-probe 负责指标，cfmon-term 负责完整 PTY。保留既有 /update、终端控制与流协议；Windows 继续使用 Worker 原 PowerShell 探针。
+
+首次使用、容器启动命令示例及近期迁移注意事项见 [项目 README](../readme.md#6-现有业务容器安装与启动命令)，容器指标和重建限制见 [容器探针与环境自动识别](../docs/容器探针与自动识别.md)。本页列出参数与实现边界；具体提交是否通过验收以对应 Actions 记录为准。
 
 ## 配置和运行
 
