@@ -331,9 +331,15 @@ cat > "$TMP/container-start" <<'EOF'
 #!/bin/sh
 # 可在现有容器启动脚本中调用；传入业务命令时保持 exec 和原有停止信号语义。
 set -eu
-/opt/cfmonitor/services/cf-probe start
-/opt/cfmonitor/services/cfmon-term start
+start_result=0
+for service in cf-probe cfmon-term; do
+  if ! "/opt/cfmonitor/services/$service" start; then
+    printf '  ! [提醒] %s 启动失败，请运行 starmt 查看日志；业务启动继续。\n' "$service" >&2
+    start_result=1
+  fi
+done
 if [ "$#" -gt 0 ]; then exec "$@"; fi
+exit "$start_result"
 EOF
 cat > "$TMP/starmt" <<'EOF'
 #!/bin/sh

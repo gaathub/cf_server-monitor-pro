@@ -279,6 +279,39 @@ func TestInstallerLifecycle(t *testing.T) {
 		}
 		checkFile(defaultConfig, savedConfig)
 	})
+	if containerMode {
+		t.Run("容器启动入口恢复服务且探针异常不阻断业务", func(t *testing.T) {
+			for _, name := range []string{"cf-probe", "cfmon-term"} {
+				if out, err := serviceCommand("stop", name).CombinedOutput(); err != nil {
+					t.Fatalf("停止失败：%s", out)
+				}
+			}
+			entry := "/opt/cfmonitor/container-start"
+			if out, err := exec.Command("sh", entry).CombinedOutput(); err != nil {
+				t.Fatalf("启动入口失败：%s", out)
+			}
+			deadline := time.Now().Add(30 * time.Second)
+			for exec.Command(goodPath, "health", "--role", "probe").Run() != nil || exec.Command(goodPath, "health", "--role", "terminal").Run() != nil {
+				if time.Now().After(deadline) {
+					t.Fatal("启动入口没有恢复双握手")
+				}
+				time.Sleep(200 * time.Millisecond)
+			}
+			service := "/opt/cfmonitor/services/cf-probe"
+			if err := os.Rename(service, service+".disabled"); err != nil {
+				t.Fatal(err)
+			}
+			defer os.Rename(service+".disabled", service)
+			marker := filepath.Join(directory, "business-started")
+			out, err := exec.Command("sh", entry, "touch", marker).CombinedOutput()
+			if err != nil || !strings.Contains(string(out), "业务启动继续") {
+				t.Fatalf("探针启动失败后业务没有继续：%s %v", out, err)
+			}
+			if _, err := os.Stat(marker); err != nil {
+				t.Fatal("业务启动命令未执行")
+			}
+		})
+	}
 	t.Run("损坏下载不触碰原服务", func(t *testing.T) {
 		ok, _ := runInstall(good, []byte("{}"), true)
 		if ok {
