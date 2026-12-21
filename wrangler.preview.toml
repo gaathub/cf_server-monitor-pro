@@ -24,5 +24,5 @@ tag = "v1"
 new_sqlite_classes = ["PresenceHub", "AgentHub", "TerminalRoom"]
 [[rules]]
 type = "Text"
-globs = ["**/agent-go/install.sh", "**/@xterm/**/lib/*.js", "**/@xterm/**/css/*.css", "**/@xterm/**/LICENSE"]
+globs = ["**/@xterm/**/lib/*.js", "**/@xterm/**/css/*.css", "**/@xterm/**/LICENSE"]
 fallthrough = true

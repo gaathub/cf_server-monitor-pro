@@ -1,5 +1,5 @@
 #!/bin/sh
-# 由已认证后台注入固定版本和摘要；配置通过标准输入传递，禁止 set -x。
+# 由 Release 构建注入配套版本和摘要；配置通过标准输入传递，禁止 set -x。
 set -eu
 umask 077
 CFMON_RELEASE_VERSION=@VERSION@
@@ -223,7 +223,7 @@ for directory in "$ROOT"/.install.*; do
 done
 TMP=$(mktemp -d "$ROOT"/.install.XXXXXXXX)
 cp "$0" "$TMP/installer.sh"
-step '下载并验证固定版本'
+step '下载并验证正式版程序'
 if ! curl --fail --show-error --silent --location --proto '=https' --proto-redir '=https' --tlsv1.2 \
   --connect-timeout 10 --max-time 180 --retry 2 --max-filesize 33554432 "$DOWNLOAD" -o "$TMP/cfmonitor" > "$TMP/download.log" 2>&1; then
   printf '\n下载工具诊断：\n' >> "$LOG"

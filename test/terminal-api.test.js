@@ -11,14 +11,7 @@ const source = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8')
   .replace(/^import[\s\S]*?;\r?\n/gm, '')
   .replace('export { PresenceHub, AgentHub, TerminalRoom };', '')
   .replace('export default ', 'globalThis.worker = ');
-const installerSource = readFileSync(new URL('../src/binary-install.js', import.meta.url), 'utf8')
-  .replace(/^import .*;\r?\n/, '').replaceAll('export ', '');
-const installerContext = vm.createContext({
-  installer: readFileSync(new URL('../agent-go/install.sh', import.meta.url), 'utf8'),
-  URL, crypto: webcrypto, TextEncoder, Uint8Array, btoa, Blob, CompressionStream, Response,
-});
-vm.runInContext(installerSource + '\nglobalThis.helpers = { binaryManifest, installScript };', installerContext);
-const { binaryManifest, installScript } = installerContext.helpers;
+const releaseScript = '#!/bin/sh\nprintf "最新正式版安装器\\n"\n';
 
 function harness({ agent = false, opened = { opened: true }, identityLoader = loadIdentity, logger = console, manifest = null } = {}) {
   const calls = [];
@@ -26,7 +19,6 @@ function harness({ agent = false, opened = { opened: true }, identityLoader = lo
   const state = { meta: { node: 'node', cols: 80, rows: 24, agentInstance: 'boot-id' }, agent };
   const env = {
     API_SECRET: 'test-password',
-    ...(manifest ? { AGENT_BINARY_MANIFEST: JSON.stringify(manifest) } : {}),
     DB: { prepare(sql) { return {
       bind(...values) { this.args = values; return this; },
       async first() { return sql.includes('runtime_identity') ? (identityRows.has(this.args[0]) ? { value: identityRows.get(this.args[0]) } : null) : { id: 'node', agent_os: 'debian' }; },
@@ -45,7 +37,8 @@ function harness({ agent = false, opened = { opened: true }, identityLoader = lo
   const context = vm.createContext({
     URL, Request, Response, TextEncoder, TextDecoder, Uint8Array, atob,
     loadIdentity: identityLoader, authenticate, changeLogin, loginCookie, trafficUpdate,
-    binaryManifest, installScript,
+    latestRelease: async () => { if (!manifest) throw new Error('Release 不可用'); return manifest; },
+    releaseInstaller: async () => releaseScript,
     console: logger,
     dbInitialized: true, crypto: { subtle: { digest: (...args) => webcrypto.subtle.digest(...args) }, randomUUID: () => 'created-session' },
     issueTerminalTicket: async () => 'test-ticket',
@@ -54,7 +47,8 @@ function harness({ agent = false, opened = { opened: true }, identityLoader = lo
   const request = (path, body) => context.worker.fetch(new Request(path.startsWith('/') ? 'https://test' + path : 'https://test/api/term/' + path, {
     method: 'POST', headers: { Authorization: 'Basic ' + btoa('admin:test-password') }, body: JSON.stringify(body),
   }), env, {});
-  return { calls, request };
+  const get = (path) => context.worker.fetch(new Request('https://test' + path), env, {});
+  return { calls, request, get };
 }
 
 test('认证初始化失败记录安全诊断并保留通用503响应', async () => {
@@ -73,10 +67,10 @@ test('认证初始化失败记录安全诊断并保留通用503响应', async ()
   assert.doesNotMatch(JSON.stringify(logs), /request-secret-must-not-be-logged/);
 });
 
-test('探针升级清单仅接受节点通信密钥并返回带摘要的固定安装脚本', async () => {
+test('探针升级清单仅接受节点通信密钥并返回配套的最新正式版脚本', async () => {
   const version = 'a'.repeat(40);
-  const manifest = { version, base_url: 'https://downloads.example/agent-' + version,
-    files: Object.fromEntries(['amd64', 'arm64'].map(arch => [arch, { name: 'cfmonitor-linux-' + arch, sha256: 'b'.repeat(64) }])) };
+  const sha256 = Buffer.from(await webcrypto.subtle.digest('SHA-256', new TextEncoder().encode(releaseScript))).toString('hex');
+  const manifest = { version, installer: { name: 'install.sh', sha256 } };
   const h = harness({ manifest });
   const denied = await h.request('/agent/upgrade-manifest', { id: 'node', secret: 'wrong' });
   assert.equal(denied.status, 401);
@@ -84,9 +78,25 @@ test('探针升级清单仅接受节点通信密钥并返回带摘要的固定�
   assert.equal(response.status, 200);
   const data = await response.json();
   assert.equal(data.version, version);
-  assert.equal(data.installer, installScript(manifest));
-  assert.match(data.sha256, /^[a-f0-9]{64}$/);
+  assert.equal(data.installer, releaseScript);
+  assert.equal(data.sha256, sha256);
   assert.equal(response.headers.get('cache-control'), 'no-store');
+});
+
+test('无版本安装入口返回最新 Release 脚本和同一份摘要，不再产生版本冲突', async () => {
+  const manifest = { version: 'c'.repeat(40), installer: { sha256: 'b'.repeat(64) } };
+  const h = harness({ manifest });
+  for (const path of ['/install.sh', '/install.sh?version=' + 'a'.repeat(40)]) {
+    const response = await h.get(path);
+    assert.equal(response.status, 200);
+    assert.equal(await response.text(), releaseScript);
+    assert.equal(response.headers.get('x-cfmonitor-sha256'), manifest.installer.sha256);
+    assert.equal(response.headers.get('x-cfmonitor-version'), manifest.version);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+  }
+  const failed = await harness().get('/install.sh');
+  assert.equal(failed.status, 503);
+  assert.match(await failed.text(), /最新 Release/);
 });
 
 test('数据流健康时浏览器恢复不受控制连接短暂中断影响', async () => {

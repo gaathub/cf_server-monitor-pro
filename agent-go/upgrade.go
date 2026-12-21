@@ -64,7 +64,7 @@ func runUpgrade(configPath string) error {
 		return errors.New("安装脚本摘要不匹配，已拒绝执行")
 	}
 	if reply.Version == version {
-		fmt.Println("当前已是最新固定版本，无需升级。")
+		fmt.Println("当前已是最新正式 Release，无需升级。")
 		return nil
 	}
 	root := filepath.Dir(configPath)

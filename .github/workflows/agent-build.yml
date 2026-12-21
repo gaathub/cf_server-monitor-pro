@@ -184,40 +184,50 @@ jobs:
         with:
           name: cfmonitor-${{ github.sha }}
           path: artifacts
-      - name: 发布固定提交号的 GitHub Release
+      - name: 上传并验收配套文件后发布最新正式 Release
         shell: bash
         run: |
           set -eu
+          # 旧 SHA 可能包含不同的工作流定义；仅发布当前 main，避免权限冲突和版本倒退。
+          main_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
+          if [ "$main_sha" != "$GITHUB_SHA" ]; then
+            echo "错误：main 已更新，请从最新 main 重新运行正式发布。" >&2
+            exit 1
+          fi
           if ! gh release view "$AGENT_RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release create "$AGENT_RELEASE_TAG" \
               --repo "$GITHUB_REPOSITORY" \
-              --target "$GITHUB_SHA" \
+              --target main --draft \
               --title "CF Monitor Agent $AGENT_VERSION" \
-              --notes "通过 GitHub Actions 双架构构建和隔离系统验收。产物与 SHA256 清单对应提交 $AGENT_VERSION。"
+              --notes "通过双架构构建及 Debian/Ubuntu/Alpine 主机和容器验收。包含配套二进制、install.sh、manifest.json 和 SHA256SUMS。后台安装及菜单升级自动使用最新正式 Release；已运行节点不会自行升级。构建提交：$AGENT_VERSION。"
           fi
-          gh release upload "$AGENT_RELEASE_TAG" \
-            artifacts/cfmonitor-linux-amd64 \
-            artifacts/cfmonitor-linux-arm64 \
-            artifacts/manifest.json \
-            artifacts/SHA256SUMS \
-            --repo "$GITHUB_REPOSITORY" \
-            --clobber
+          if [ "$(gh release view "$AGENT_RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft')" = true ]; then
+            gh release upload "$AGENT_RELEASE_TAG" \
+              artifacts/cfmonitor-linux-amd64 artifacts/cfmonitor-linux-arm64 \
+              artifacts/install.sh artifacts/manifest.json artifacts/SHA256SUMS \
+              --repo "$GITHUB_REPOSITORY" --clobber
+            check_dir="$RUNNER_TEMP/cfmonitor-draft-check"
+            gh release download "$AGENT_RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir "$check_dir" --clobber
+            cmp artifacts/manifest.json "$check_dir/manifest.json"
+            (cd "$check_dir" && sha256sum -c "$GITHUB_WORKSPACE/artifacts/SHA256SUMS")
+            main_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
+            if [ "$main_sha" != "$GITHUB_SHA" ]; then echo "错误：main 已更新，保留草稿，请重新发布最新 main。" >&2; exit 1; fi
+            gh release edit "$AGENT_RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+          fi
       - name: 校验公开 Release 下载文件和摘要
         shell: bash
         run: |
           set -eu
           check_dir="$RUNNER_TEMP/cfmonitor-release-check"
           mkdir -p "$check_dir"
-          for name in cfmonitor-linux-amd64 cfmonitor-linux-arm64 manifest.json; do
+          for name in cfmonitor-linux-amd64 cfmonitor-linux-arm64 install.sh manifest.json; do
             curl --fail --silent --show-error --location --retry 3 --retry-all-errors \
               "$AGENT_BASE_URL/$name" -o "$check_dir/$name"
           done
           cmp artifacts/manifest.json "$check_dir/manifest.json"
           (cd "$check_dir" && sha256sum -c "$GITHUB_WORKSPACE/artifacts/SHA256SUMS")
-      - name: 部署包含固定版本清单的 Cloudflare Worker
+      - name: 部署自动读取最新正式 Release 的 Cloudflare Worker
         shell: bash
         run: |
           set -eu
-          manifest=$(node -e "process.stdout.write(JSON.stringify(require('./artifacts/manifest.json')))" )
-          pnpm exec wrangler deploy --keep-vars --message "发布 Linux Agent $AGENT_VERSION" \
-            --var "AGENT_BINARY_MANIFEST:$manifest"
+          pnpm exec wrangler deploy --keep-vars --message "安装与升级自动读取最新正式 Release；本次构建 $AGENT_VERSION"

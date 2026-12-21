@@ -31,8 +31,8 @@ class_name = "TerminalRoom"
 tag = "v1"
 new_sqlite_classes = ["PresenceHub", "AgentHub", "TerminalRoom"]
 
-# 安装脚本作为文本模块嵌入；二进制由固定版本清单指定，不嵌入 Python 运行包。
+# 终端资源作为文本模块嵌入；探针安装文件从最新正式 Release 配套读取。
 [[rules]]
 type = "Text"
-globs = ["**/agent-go/install.sh", "**/@xterm/**/lib/*.js", "**/@xterm/**/css/*.css", "**/@xterm/**/LICENSE"]
+globs = ["**/@xterm/**/lib/*.js", "**/@xterm/**/css/*.css", "**/@xterm/**/LICENSE"]
 fallthrough = true

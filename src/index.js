@@ -15,7 +15,7 @@ import { terminalPageHtml } from './terminal-page.js';
 import { TERMINAL_CLIENT_JS } from './terminal-client.js';
 import { NUM_TICKER_JS } from './num-ticker.js';
 import { DOM_PATCH_JS } from './dom-patch.js';
-import { binaryManifest, installScript, installCommand } from './binary-install.js';
+import { latestRelease, releaseInstaller, installCommand } from './binary-install.js';
 import {
   issuePresenceTicket,
   issueTerminalTicket,
@@ -81,6 +81,17 @@ async function listLiveTermSessions(env, nodeId, roomState) {
 async function handleRequest(request, env, ctx, updateAttempt = 0) {
     const url = new URL(request.url);
     if (request.method === 'GET' && url.pathname.startsWith('/terminal-assets/')) return terminalAssetResponse(url.pathname);
+    // 公共安装文件不依赖后台页面、节点配置或数据库认证初始化。
+    if (request.method === 'GET' && url.pathname === '/install.sh') {
+      try {
+        const manifest = await latestRelease();
+        const script = await releaseInstaller(manifest);
+        return new Response(script, { headers: {
+          'Content-Type': 'text/plain; charset=UTF-8', 'Cache-Control': 'no-store',
+          'X-CFMonitor-SHA256': manifest.installer.sha256, 'X-CFMonitor-Version': manifest.version,
+        } });
+      } catch { return new Response('最新 Release 暂不可用或缺少配套安装文件，请检查正式发布状态', { status: 503, headers: { 'Cache-Control': 'no-store' } }); }
+    }
     const host = url.origin;
     const myDomain = url.hostname;
 
@@ -262,11 +273,9 @@ async function handleRequest(request, env, ctx, updateAttempt = 0) {
         }
         const node = await env.DB.prepare('SELECT id FROM servers WHERE id = ?').bind(data.id).first();
         if (!node) return new Response('Node not found', { status: 404 });
-        const manifest = binaryManifest(env);
-        if (!manifest) return new Response('固定二进制版本尚未发布', { status: 503 });
-        const script = installScript(manifest);
-        const digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(script))), b => b.toString(16).padStart(2, '0')).join('');
-        return Response.json({ version: manifest.version, installer: script, sha256: digest }, {
+        const manifest = await latestRelease();
+        const script = await releaseInstaller(manifest);
+        return Response.json({ version: manifest.version, installer: script, sha256: manifest.installer.sha256 }, {
           headers: { 'Cache-Control': 'no-store' },
         });
       } catch { return new Response('升级清单不可用', { status: 503 }); }
@@ -607,15 +616,12 @@ async function handleRequest(request, env, ctx, updateAttempt = 0) {
             return { cmd: message, linuxCmd: message, windowsCmd: message, unCmd: '', linuxUnCmd: '', windowsUnCmd: '', osType };
         }
         const termToken = await deriveAgentToken(env, s.id, s.term_epoch || 0);
-        let manifest;
-        let linuxCmd;
-        try { manifest = binaryManifest(env); } catch { linuxCmd = '固定版本清单无效，请核对服务端下载配置'; }
-        if (!linuxCmd) linuxCmd = await installCommand(host, manifest, {
+        const linuxCmd = await installCommand(host, {
               worker_url: host, node_id: s.id, secret: env.API_SECRET, token: termToken,
               report_interval: Number(sys.report_interval) || 5,
               ping_ct: sys.ping_node_ct, ping_cu: sys.ping_node_cu, ping_cm: sys.ping_node_cm,
         });
-        const linuxUnCmd = await installCommand(host, manifest, {}, 'uninstall');
+        const linuxUnCmd = await installCommand(host, {}, 'uninstall');
         return { cmd: osType === 'windows' ? windowsCmd : linuxCmd, unCmd: osType === 'windows' ? windowsUnCmd : linuxUnCmd,
           linuxCmd, windowsCmd, linuxUnCmd, windowsUnCmd, osType };
     };
@@ -1862,18 +1868,6 @@ $script = [System.Text.Encoding]::UTF8.GetString($bytes)
 Invoke-Expression $script
 `;
       return new Response(psWrapper, { headers: { 'Content-Type': 'text/plain;charset=UTF-8' } });
-    }
-
-    // ==========================================
-    // Linux/Alpine 探针安装脚本 (/install.sh)
-    // ==========================================
-    if (request.method === 'GET' && url.pathname === '/install.sh') {
-      try {
-        const manifest = binaryManifest(env);
-        if (!manifest) return new Response('固定二进制版本尚未发布；未切换线上下载源', { status: 503 });
-        if (url.searchParams.get('version') !== manifest.version) return new Response('版本清单已变更，请从已认证后台重新复制安装命令', { status: 409 });
-        return new Response(installScript(manifest), { headers: { 'Content-Type': 'text/plain; charset=UTF-8', 'Cache-Control': 'no-store' } });
-      } catch { return new Response('固定二进制版本清单无效', { status: 503 }); }
     }
 
     // ==========================================
